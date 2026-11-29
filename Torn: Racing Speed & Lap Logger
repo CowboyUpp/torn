@@ -792,25 +792,7 @@ GM_addStyle(`
         background: linear-gradient(90deg, rgba(255, 210, 0, .30), rgba(255, 210, 0, .12)) !important;
         box-shadow: inset 4px 0 0 #ffe600, inset 0 0 0 1px rgba(255, 230, 0, .55);
     }
-    #leaderBoard > .rslogOwnCarRow li.name {
-        color: #fff !important;
-        font-weight: 900 !important;
-        text-shadow: 0 0 5px rgba(255, 220, 0, .75);
-    }
-    #leaderBoard > .rslogOwnCarRow li.name::after {
-        content: 'YOU';
-        display: inline-block;
-        margin-left: 6px;
-        padding: 1px 5px;
-        border: 1px solid #ffe600;
-        border-radius: 3px;
-        background: #4a3b00;
-        color: #fff200;
-        font: 900 9px/13px Arial, sans-serif;
-        letter-spacing: .5px;
-        vertical-align: middle;
-        text-shadow: none;
-    }
+
 `);
 
 // ─── UI Helpers ────────────────────────────────────────────────────────────────
