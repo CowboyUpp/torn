@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Racing Speed & Lap Logger (PDA Friendly)
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.7.29-pda
+// @version      2.7.30-pda
 // @description  Touch-friendly PDA edition: responsive race controls, speed records, and lap records.
 // @author       cowboyup [1496324]
 // @match        https://www.torn.com/*
@@ -18,7 +18,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.7.29-pda';
+const SCRIPT_VERSION = '2.7.30-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -787,6 +787,30 @@ GM_addStyle(`
         padding: 12px; font-size: 12px; line-height: 1.5;
     }
     .rslogPdaMode .rslogFinalResult { display: block; margin: 2px 0 0; white-space: normal; font-size: 10px; }
+    /* Make the local driver's row unmistakable during a live race. */
+    #leaderBoard > .rslogOwnCarRow {
+        background: linear-gradient(90deg, rgba(255, 210, 0, .30), rgba(255, 210, 0, .12)) !important;
+        box-shadow: inset 4px 0 0 #ffe600, inset 0 0 0 1px rgba(255, 230, 0, .55);
+    }
+    #leaderBoard > .rslogOwnCarRow li.name {
+        color: #fff !important;
+        font-weight: 900 !important;
+        text-shadow: 0 0 5px rgba(255, 220, 0, .75);
+    }
+    #leaderBoard > .rslogOwnCarRow li.name::after {
+        content: 'YOU';
+        display: inline-block;
+        margin-left: 6px;
+        padding: 1px 5px;
+        border: 1px solid #ffe600;
+        border-radius: 3px;
+        background: #4a3b00;
+        color: #fff200;
+        font: 900 9px/13px Arial, sans-serif;
+        letter-spacing: .5px;
+        vertical-align: middle;
+        text-shadow: none;
+    }
 `);
 
 // ─── UI Helpers ────────────────────────────────────────────────────────────────
@@ -959,6 +983,56 @@ function stopParticipantRsObserver() {
     participantRsObserver?.disconnect();
     participantRsObserver = null;
     participantRsObservedBoard = null;
+}
+
+let ownRaceDriverId = 0;
+let ownRaceDriverName = '';
+let ownRaceBoardObserver = null;
+let ownRaceObservedBoard = null;
+
+function stopOwnRaceBoardObserver() {
+    ownRaceBoardObserver?.disconnect();
+    ownRaceBoardObserver = null;
+    ownRaceObservedBoard = null;
+}
+
+function ensureOwnRaceBoardObserver(board) {
+    if (board === ownRaceObservedBoard) return;
+    stopOwnRaceBoardObserver();
+    if (!board || typeof MutationObserver !== 'function') return;
+    ownRaceObservedBoard = board;
+    ownRaceBoardObserver = new MutationObserver(() => paintOwnCarHighlight());
+    ownRaceBoardObserver.observe(board, { childList: true, subtree: true });
+}
+
+function paintOwnCarHighlight() {
+    const board = document.getElementById('leaderBoard');
+    ensureOwnRaceBoardObserver(board);
+    if (!board) return;
+    const rows = Array.from(board.children);
+    rows.forEach(row => row.classList.remove('rslogOwnCarRow'));
+    if (!ownRaceDriverId && !ownRaceDriverName) return;
+
+    const ownRow = rows.find(row => {
+        const nameCell = row.querySelector?.('li.name');
+        if (!nameCell) return false;
+        const idMatch = String(row.id || '').match(/(\d+)/);
+        const rowId = idMatch ? Number(idMatch[1]) : 0;
+        if (ownRaceDriverId && rowId === ownRaceDriverId) return true;
+        const link = nameCell.querySelector('a');
+        const rowName = link?.textContent?.trim() || nameCell.firstChild?.textContent?.trim() || '';
+        return !!(ownRaceDriverName && rowName.toLowerCase() === ownRaceDriverName.toLowerCase());
+    });
+    ownRow?.classList.add('rslogOwnCarRow');
+}
+
+function updateOwnCarIdentity(data) {
+    const playerName = data?.user?.playername;
+    if (!playerName) return;
+    ownRaceDriverName = String(playerName);
+    const id = Number(data?.raceData?.carInfo?.[playerName]?.userID);
+    if (Number.isInteger(id) && id > 0) ownRaceDriverId = id;
+    paintOwnCarHighlight();
 }
 
 function participantRsMutationTouchesNames(mutation) {
@@ -1976,6 +2050,7 @@ function clearRaceResultDisplay() {
 }
 
 function cacheRaceResultsFromResponse(data) {
+    updateOwnCarIdentity(data);
     const raceId = data?.raceID;
     if (raceId !== null && raceId !== undefined && raceId !== '') {
         const nextRaceId = String(raceId);
@@ -2346,6 +2421,8 @@ function renderLobbyLapTable() {
 function cleanupRaceState(preserveRaceData = false) {
     maybeClear();
     stopParticipantRsObserver();
+    stopOwnRaceBoardObserver();
+    if (!preserveRaceData) { ownRaceDriverId = 0; ownRaceDriverName = ''; }
     ['rslogWrapper', 'rslogRaceToolbar', 'rslogLobbyBtn', 'rslogLobbyVersion', 'rslogLobbyPanel'].forEach(id => {
         document.getElementById(id)?.remove();
     });
@@ -2392,6 +2469,7 @@ function checkRaceDom() {
         applyLiveSpeedVisibility();
         renderRaceResultsToLeaderboard();
         paintParticipantRsBadges();
+        paintOwnCarHighlight();
     }
     if (!hasDetails && (document.getElementById('rslogWrapper') || document.getElementById('rslogRaceToolbar'))) {
         cleanupRaceState();
