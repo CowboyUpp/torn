@@ -93,7 +93,7 @@
     let profitRecords = readProfitRecords();
     let itemPriceCache = readItemPriceCache();
     let warrantState = readWarrantState();
-    if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now() }; saveWarrantState(); }
+    if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now(), reset: false }; saveWarrantState(); }
     recalculateWarrantBase();
     let syncEnabled = safeGet(STORAGE_KEY_SYNC_ENABLED, '0') === '1';
     let syncToken = safeGet(STORAGE_KEY_SYNC_TOKEN, '');
@@ -496,11 +496,11 @@
         try { const token = await odToken(); const folder = await odFolder(token); const url = 'https://graph.microsoft.com/v1.0/me/drive/items/' + encodeURIComponent(folder) + ':/latest.json:/content'; const r = await odRequest('GET', url, token);
             if (r.status < 200 || r.status >= 300) throw Error('Download failed: HTTP ' + r.status); const d = JSON.parse(r.responseText);
             if (d.schema !== 'cct-crime-profit-backup' || d.schemaVersion !== 1 || !Array.isArray(d.profitRecords) || !d.itemPriceCache || typeof d.itemPriceCache !== 'object') throw Error('Invalid backup file');
-            const preservedWarrant = warrantBase; profitRecords = d.profitRecords; itemPriceCache = d.itemPriceCache; if (isValidWarrantState(d.warrantState)) { warrantState = normalizeWarrantState(d.warrantState); saveWarrantState(); } else { warrantState = { baseline: preservedWarrant, resetAt: Date.now(), updatedAt: Date.now() }; saveWarrantState(); } recalculateWarrantBase(); saveProfitData(); renderProfitPopover(); render(false); odStatus('Restored ' + profitRecords.length.toLocaleString('en-US') + ' records');
+            const preservedWarrant = warrantBase; profitRecords = d.profitRecords; itemPriceCache = d.itemPriceCache; if (isValidWarrantState(d.warrantState)) { warrantState = normalizeWarrantState(d.warrantState); saveWarrantState(); } else { warrantState = { baseline: preservedWarrant, resetAt: Date.now(), updatedAt: Date.now(), reset: true }; saveWarrantState(); } recalculateWarrantBase(); saveProfitData(); renderProfitPopover(); render(false); odStatus('Restored ' + profitRecords.length.toLocaleString('en-US') + ' records');
         } catch (e) { odStatus('Restore failed: ' + e.message); }
     }
     function odExport() { const b = new Blob([odPayload()], { type: 'application/json' }); const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = 'Crime-Profit-Backup-' + new Date().toISOString().slice(0,10) + '.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 1000); }
-    function odImport(file) { if (!file) return; const reader = new FileReader(); reader.onload = () => { try { const d = JSON.parse(String(reader.result || '{}')); if (d.schema !== 'cct-crime-profit-backup' || d.schemaVersion !== 1 || !Array.isArray(d.profitRecords) || !d.itemPriceCache || typeof d.itemPriceCache !== 'object') throw Error('Invalid backup file'); if (!window.confirm('Import this backup and replace local records and item-price cache? A warrant estimate is restored if the backup contains one.')) return; const preservedWarrant = warrantBase; profitRecords = d.profitRecords; itemPriceCache = d.itemPriceCache; if (isValidWarrantState(d.warrantState)) { warrantState = normalizeWarrantState(d.warrantState); saveWarrantState(); } else { warrantState = { baseline: preservedWarrant, resetAt: Date.now(), updatedAt: Date.now() }; saveWarrantState(); } recalculateWarrantBase(); saveProfitData(); renderProfitPopover(); render(false); odStatus('Imported ' + profitRecords.length.toLocaleString('en-US') + ' records'); } catch (e) { odStatus('Import failed: ' + e.message); } }; reader.readAsText(file); }
+    function odImport(file) { if (!file) return; const reader = new FileReader(); reader.onload = () => { try { const d = JSON.parse(String(reader.result || '{}')); if (d.schema !== 'cct-crime-profit-backup' || d.schemaVersion !== 1 || !Array.isArray(d.profitRecords) || !d.itemPriceCache || typeof d.itemPriceCache !== 'object') throw Error('Invalid backup file'); if (!window.confirm('Import this backup and replace local records and item-price cache? A warrant estimate is restored if the backup contains one.')) return; const preservedWarrant = warrantBase; profitRecords = d.profitRecords; itemPriceCache = d.itemPriceCache; if (isValidWarrantState(d.warrantState)) { warrantState = normalizeWarrantState(d.warrantState); saveWarrantState(); } else { warrantState = { baseline: preservedWarrant, resetAt: Date.now(), updatedAt: Date.now(), reset: true }; saveWarrantState(); } recalculateWarrantBase(); saveProfitData(); renderProfitPopover(); render(false); odStatus('Imported ' + profitRecords.length.toLocaleString('en-US') + ' records'); } catch (e) { odStatus('Import failed: ' + e.message); } }; reader.readAsText(file); }
     function resetProfitData() {
         const count = profitRecords.length;
         if (!count) return;
@@ -509,7 +509,7 @@
             `Wipe your Crime Profit history?\n\nThis permanently deletes all ${count.toLocaleString('en-US')} tracked ${noun} — every $ and item you've captured — and can't be undone.\n\nYour crime chain and settings are not affected.`
         );
         if (!confirmed) return;
-        warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now() };
+        warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now(), reset: true };
         saveWarrantState();
         profitRecords = [];
         recalculateWarrantBase();
@@ -614,14 +614,14 @@
     }
 
     function normalizeWarrantState(state) {
-        return { baseline: Math.max(0, Number(state.baseline) || 0), resetAt: Math.max(1, Math.floor(Number(state.resetAt) || Date.now())), updatedAt: Math.max(1, Math.floor(Number(state.updatedAt) || Date.now())) };
+        return { baseline: Math.max(0, Number(state.baseline) || 0), resetAt: Math.max(1, Math.floor(Number(state.resetAt) || Date.now())), updatedAt: Math.max(1, Math.floor(Number(state.updatedAt) || Date.now())), reset: state.reset === true };
     }
     function isValidWarrantState(state) {
-        return !!state && typeof state === 'object' && Number.isFinite(state.baseline) && state.baseline >= 0 && Number.isFinite(state.resetAt) && state.resetAt > 0 && Number.isFinite(state.updatedAt) && state.updatedAt > 0;
+        return !!state && typeof state === 'object' && Number.isFinite(state.baseline) && state.baseline >= 0 && Number.isFinite(state.resetAt) && state.resetAt > 0 && Number.isFinite(state.updatedAt) && state.updatedAt > 0 && typeof state.reset === 'boolean';
     }
     async function syncWarrantState() {
         if (!syncEnabled || !syncToken) return;
-        if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now() }; saveWarrantState(); }
+        if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now(), reset: false }; saveWarrantState(); }
         const local = normalizeWarrantState(warrantState);
         const result = await syncRequest('GET', `/warrant?token=${encodeURIComponent(syncToken)}`, { failLabel: 'Warrant sync', diagKey: 'warrant-pull-failed', retryStatus: 'Warrant sync failed — will retry', diagErrKey: 'warrant-pull-error' });
         if (!result.ok) return;
@@ -1889,7 +1889,7 @@
     }
     function saveWarrantState() { if (warrantState) safeSet(STORAGE_KEY_WARRANT_STATE, JSON.stringify(warrantState)); }
     function recalculateWarrantBase() {
-        if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now() }; saveWarrantState(); }
+        if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now(), reset: false }; saveWarrantState(); }
         const sinceReset = profitRecords.reduce((sum, record) => {
             const timestamp = Date.parse(record.ts);
             if (!Number.isFinite(timestamp) || timestamp < warrantState.resetAt) return sum;
@@ -1902,7 +1902,7 @@
     function saveWarrantBase() { safeSet(STORAGE_KEY_WARRANT_BASE, String(warrantBase)); }
     function addToWarrant(amount) { if (Number.isFinite(amount) && amount > 0) recalculateWarrantBase(); }
     function resetWarrant() {
-        warrantState = { baseline: 0, resetAt: Date.now(), updatedAt: Date.now() };
+        warrantState = { baseline: 0, resetAt: Math.max(Date.now(), Number(warrantState?.resetAt || 0) + 1), updatedAt: Date.now(), reset: true };
         saveWarrantState();
         recalculateWarrantBase();
     }
