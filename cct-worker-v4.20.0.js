@@ -169,7 +169,7 @@ export default {
             if (!state || typeof state !== 'object' ||
                 typeof state.baseline !== 'number' || !Number.isFinite(state.baseline) || state.baseline < 0 ||
                 typeof state.resetAt !== 'number' || !Number.isFinite(state.resetAt) || state.resetAt <= 0 ||
-                typeof state.updatedAt !== 'number' || !Number.isFinite(state.updatedAt) || state.updatedAt <= 0) {
+                typeof state.updatedAt !== 'number' || !Number.isFinite(state.updatedAt) || state.updatedAt <= 0 || typeof state.reset !== 'boolean') {
                 return json({ error: 'invalid-warrant-state' }, 400);
             }
             const key = `warrant:${token}`;
@@ -177,7 +177,7 @@ export default {
             try { const raw = await env.CCT_SYNC.get(key); if (raw) existing = JSON.parse(raw); } catch (_) { existing = null; }
             // Newer jail/reset epochs win. Within an epoch the first baseline
             // stays authoritative; running earnings are derived from synced records.
-            const chosen = !existing || state.resetAt > existing.resetAt ? state : existing;
+            const chosen = !existing || (state.reset === true && state.resetAt > existing.resetAt) ? state : existing;
             await env.CCT_SYNC.put(key, JSON.stringify(chosen));
             return json({ ok: true, state: chosen });
         }
