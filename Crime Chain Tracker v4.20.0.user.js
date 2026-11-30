@@ -627,7 +627,7 @@
         if (!result.ok) return;
         let body; try { body = JSON.parse(result.res.responseText); } catch (_) { body = null; }
         const remote = body && isValidWarrantState(body.state) ? normalizeWarrantState(body.state) : null;
-        if (remote && remote.resetAt >= local.resetAt) { warrantState = remote; saveWarrantState(); }
+        if (remote && (remote.resetAt > local.resetAt || (remote.resetAt === local.resetAt && remote.baseline >= local.baseline))) { warrantState = remote; saveWarrantState(); }
         else {
             const pushed = await syncRequest('POST', '/warrant', { data: JSON.stringify({ token: syncToken, state: local }), failLabel: 'Warrant push', diagKey: 'warrant-push-failed', retryStatus: 'Warrant sync failed — will retry', diagErrKey: 'warrant-push-error' });
             if (pushed.ok) { try { const response = JSON.parse(pushed.res.responseText); if (isValidWarrantState(response.state)) { warrantState = normalizeWarrantState(response.state); saveWarrantState(); } } catch (_) { /* Retry on next sync. */ } }
@@ -1354,7 +1354,9 @@
             changed = true;
         }
         if (changed) {
+            const previousItemValue = record.itemValue || 0;
             recomputeRecordTotals(record);
+            adjustWarrantForLegacyItemEnrichment(record, previousItemValue);
             recalculateWarrantBase();
             saveProfitData();
             renderProfitPopover();
@@ -1423,8 +1425,10 @@
             }
             const newTotal = rec.cash + recItemValue;
             if (rec.itemValue !== recItemValue || rec.total !== newTotal) {
+                const previousItemValue = rec.itemValue || 0;
                 rec.itemValue = recItemValue;
                 rec.total = newTotal;
+                adjustWarrantForLegacyItemEnrichment(rec, previousItemValue);
                 changed = true;
             }
         }
@@ -1888,6 +1892,18 @@
         catch (_) { return null; }
     }
     function saveWarrantState() { if (warrantState) safeSet(STORAGE_KEY_WARRANT_STATE, JSON.stringify(warrantState)); }
+    function adjustWarrantForLegacyItemEnrichment(record, previousItemValue) {
+        if (!warrantState || !record) return;
+        const timestamp = Date.parse(record.ts);
+        if (!Number.isFinite(timestamp) || timestamp >= warrantState.resetAt) return;
+        const delta = Math.max(0, (Number(record.itemValue) || 0) - (Number(previousItemValue) || 0));
+        if (delta > 0) {
+            warrantState.baseline += delta;
+            warrantState.updatedAt = Date.now();
+            saveWarrantState();
+        }
+    }
+
     function recalculateWarrantBase() {
         if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now(), reset: false }; saveWarrantState(); }
         const sinceReset = profitRecords.reduce((sum, record) => {
