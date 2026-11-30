@@ -1325,6 +1325,7 @@
         saveProfitData();
         addToWarrant(record.cash + record.itemValue);
         renderProfitPopover();
+        render(false);
 
         if (items.some((item) => typeof item.unitValue !== 'number')) {
             requestAnimationFrame(() => requestAnimationFrame(() => {
