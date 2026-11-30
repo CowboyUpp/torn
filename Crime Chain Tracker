@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Crime Chain Tracker
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      4.16.1
-// @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), and ammo found in crimes. Opt-in cross-device sync.
+// @version      4.19.0
+// @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), ammo found in crimes, and estimated arrest warrant. Opt-in cross-device sync.
 // @author       cowboyup
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @run-at       document-idle
@@ -21,7 +21,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '4.16.1';
+    const VERSION = '4.19.0';
     const SYNC_WORKER_URL = 'https://cct-sync.selbaer.workers.dev';
     installCrimeAttemptInterceptor();
     const STORAGE_KEY_CHAIN = 'cct_chain_v4';
@@ -41,6 +41,7 @@
     const OD_CLIENT = 'dfcdc5e1-3623-4721-a08e-b740c075c4d2';
     const OD_FOLDER = 'Crime Profit Monitor';
     const STORAGE_KEY_NERVE_USED = 'cct_nerve_used_by_type_v1';
+    const STORAGE_KEY_WARRANT_BASE = 'cct_warrant_base_v1';
     const NERVE_MAX_SPEND_PER_RESPONSE = 25;
     const CORRECTION_LOG_MAX = 15;
     const DIAGNOSTIC_LOG_MAX = 10;
@@ -49,9 +50,10 @@
     const MAX_REASONABLE_COUNTER_DELTA = 10;
     const ITEM_PRICE_CACHE_MS = 24 * 60 * 60 * 1000;
 
-    // Known ammo base names + special variants (from Torn wiki)
-    const AMMO_BASE_RE = /\b(9mm Parabellum|5\.56mm Rifle|7\.62mm Rifle|12 Gauge Cartridge|\.45 ACP|\.44 Special|5\.7mm High Vel|5\.45mm Rifle|\.380 ACP|\.25 ACP|Warhead|RPG|40mm Grenade|Stone|Bolt|Dart|Flare|Liter of Fuel|Egg|Taser Cartridge|Snow Ball)\b/i;
+    // Broader ammo detection — catches base names, full round names, and "Standard ammunition" variants
+    const AMMO_BASE_RE = /\b(9mm(?:\s+Parabellum)?(?:\s+Round)?|5\.56mm(?:\s+Rifle)?(?:\s+Round)?|7\.62mm(?:\s+Rifle)?(?:\s+Round)?|12\s+Gauge(?:\s+Cartridge)?|\.45\s+ACP|\.44\s+Special|5\.7mm(?:\s+High\s+Vel)?|5\.45mm(?:\s+Rifle)?|\.380\s+ACP|\.25\s+ACP|Warhead|RPG|40mm\s+Grenade|Stone|Bolt|Dart|Flare|Liter\s+of\s+Fuel|Egg|Taser\s+Cartridge|Snow\s+Ball|ammunition)\b/i;
     const AMMO_SPECIAL_RE = /\b(Hollow Point|Piercing|Tracer|Incendiary)\b/i;
+    const AMMO_QTY_RE = /(\d+)\s*x\s+([^,.;]+?(?:Round|Cartridge|ammunition|Shells?|Rounds?))/gi;
 
     const SYNC_PUSH_INTERVAL_MS = 10 * 60 * 1000;
     const SYNC_PULL_INTERVAL_MS = 150 * 1000;
@@ -64,6 +66,8 @@
     const LOG_IDS_ALL = [LOG_ID_SUCCESS, LOG_ID_FAIL, ...LOG_IDS_CRITICAL];
 
     let chain = clampChain(parseInt(safeGet(STORAGE_KEY_CHAIN, '0'), 10) || 0);
+    // Estimated arrest warrant base (total crime profit since last jail)
+    let warrantBase = Number(safeGet(STORAGE_KEY_WARRANT_BASE, '0')) || 0;
     // Auto-detect Torn theme (body.dark-mode); fall back to stored preference
     function detectTornTheme() {
         return document.body && document.body.classList.contains('dark-mode');
@@ -1030,6 +1034,15 @@
                                     error: String(err && err.message || err),
                                 });
                             });
+                    } else {
+                        // Also inspect other responses that might contain ammo (e.g. opening a Resupply Box)
+                        response.clone().text()
+                            .then((body) => {
+                                if (/"type"\s*:\s*"ammo"|type:\s*['"]ammo['"]|Resupply Box/i.test(body)) {
+                                    handlePossibleAmmoResponse(body, url);
+                                }
+                            })
+                            .catch(() => {});
                     }
                 } catch (err) {
                     try {
@@ -1080,6 +1093,38 @@
         return found;
     }
 
+    function handlePossibleAmmoResponse(body, requestUrl) {
+        try {
+            const data = JSON.parse(body);
+            const outcomes = extractOutcomesFromResponse(data);
+            for (const outcome of outcomes) {
+                if (!outcome || outcome.result !== 'success') continue;
+                const rewards = Array.isArray(outcome.rewards) ? outcome.rewards : [];
+                const ammoFromRewards = [];
+                for (const entry of rewards) {
+                    if (entry && entry.type === 'ammo') {
+                        const list = Array.isArray(entry.value) ? entry.value : (entry.value ? [entry.value] : []);
+                        for (const it of list) {
+                            const quantity = Number(it && (it.amount || it.quantity || it.value || it.count));
+                            const name = normalizeText(it && (it.name || it.type || it.caliber || it.ammoType || 'Ammo'));
+                            if (name && Number.isInteger(quantity) && quantity > 0) {
+                                ammoFromRewards.push({ id: String(it && it.id || 'ammo'), name, quantity });
+                            }
+                        }
+                    }
+                }
+                if (ammoFromRewards.length) {
+                    const id = `ammo-box-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                    const record = { id, ts: new Date().toISOString(), cash: 0, itemValue: 0, total: 0, items: [], ammo: ammoFromRewards, nerve: 0 };
+                    profitRecords.unshift(record);
+                    saveProfitData();
+                    logDiagnostic('ammo-from-box', { count: ammoFromRewards.length, samples: ammoFromRewards.slice(0, 3).map(a => `${a.quantity}x ${a.name}`), url: String(requestUrl).slice(0, 120) });
+                    renderProfitPopover();
+                }
+            }
+        } catch (_) { /* ignore non-json or unexpected shapes */ }
+    }
+
     function handleCrimeAttemptResponseBody(body, requestUrl) {
         if (!body || /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]/i.test(body)) {
             logDiagnostic('crime-attempt-non-json', {
@@ -1102,6 +1147,16 @@
 
         const outcomes = extractOutcomesFromResponse(data);
         const successOutcomes = outcomes.filter((o) => o && o.result === 'success');
+        // Broader diagnostic for ammo location
+        if (successOutcomes.length && /ammo|round|cartridge|9mm|parabel|5\.56/i.test(body)) {
+            const db = data && data.DB;
+            logDiagnostic('ammo-response-shape', {
+                topKeys: data && typeof data === 'object' ? Object.keys(data).slice(0, 20) : [],
+                dbKeys: db && typeof db === 'object' ? Object.keys(db).slice(0, 30) : [],
+                outcomeKeys: successOutcomes[0] ? Object.keys(successOutcomes[0]).slice(0, 20) : [],
+                bodySnippet: body.slice(0, 500)
+            });
+        }
         const serverSpend = resolveServerNerveSpend(data, requestUrl);
         traceEvent('fetch', {
             req: String(requestUrl || '').replace(/^.*?page\.php\?/, '').slice(0, 90),
@@ -1159,6 +1214,7 @@
 
         const rewards = Array.isArray(outcome.rewards) ? outcome.rewards : [];
         const items = [];
+        const ammoFromRewards = [];
         let cash = 0;
         for (const entry of rewards) {
             if (entry && entry.type === 'money') {
@@ -1176,26 +1232,63 @@
                     items.push({ id, name, quantity, unitValue });
                 }
             }
+            // Dedicated ammo reward type
+            if (entry && entry.type === 'ammo') {
+                const list = Array.isArray(entry.value) ? entry.value : (entry.value ? [entry.value] : []);
+                for (const it of list) {
+                    const quantity = Number(it && (it.amount || it.quantity || it.value || it.count));
+                    const name = normalizeText(it && (it.name || it.type || it.caliber || it.ammoType || 'Ammo'));
+                    if (name && Number.isInteger(quantity) && quantity > 0) {
+                        ammoFromRewards.push({ id: String(it && it.id || 'ammo'), name, quantity });
+                    }
+                }
+            }
         }
 
         pollNerve('outcome');
         const domNerve = consumeNerveSpend();
         const nerve = reconcileNerve(serverSpend, domNerve);
+        // Temporary diagnostic: log outcome shape when it might contain ammo or items
+        if (rewards.length || /ammo|round|cartridge|9mm|5\.56|parabel/i.test(JSON.stringify(outcome))) {
+            logDiagnostic('outcome-shape', {
+                rewardTypes: rewards.map(r => r && r.type),
+                itemNames: items.map(i => i.name).slice(0, 8),
+                textFields: {
+                    message: outcome.message || outcome.text || outcome.resultText || null,
+                    result: outcome.result
+                }
+            });
+        }
         traceEvent('outcome', { cash, items: items.length, nerve, server: serverSpend, dom: domNerve, barNow: nerveTracker.last });
         if (!rewards.length) {
             console.log(`[CCT v${VERSION}] captured a zero-reward success (e.g. Cracking brute-force step) — nerve counted, $0 payout.`);
         }
         const id = `profit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const ammo = [];
+        const ammo = [...ammoFromRewards];
+        // Also pick up any ammo that arrived as normal items
         for (const item of items) {
             if (AMMO_BASE_RE.test(item.name) || AMMO_SPECIAL_RE.test(item.name)) {
                 ammo.push({ id: item.id, name: item.name, quantity: item.quantity });
             }
         }
+        // Fallback text parse
+        const outcomeText = normalizeText(outcome.message || outcome.text || outcome.resultText || JSON.stringify(outcome));
+        let m;
+        while ((m = AMMO_QTY_RE.exec(outcomeText)) !== null) {
+            const qty = Number(m[1]);
+            const name = normalizeText(m[2]);
+            if (qty > 0 && name && !ammo.some(a => a.name === name && a.quantity === qty)) {
+                ammo.push({ id: 'text', name, quantity: qty });
+            }
+        }
+        if (ammo.length) {
+            logDiagnostic('ammo-detected', { count: ammo.length, samples: ammo.slice(0, 3).map(a => `${a.quantity}x ${a.name}`) });
+        }
         const record = { id, ts: new Date().toISOString(), cash, itemValue: 0, total: 0, items, ammo, nerve };
         recomputeRecordTotals(record);
         profitRecords.unshift(record);
         saveProfitData();
+        addToWarrant(record.cash + record.itemValue);
         renderProfitPopover();
 
         if (items.some((item) => typeof item.unitValue !== 'number')) {
@@ -1228,6 +1321,9 @@
         if (changed) {
             recomputeRecordTotals(record);
             saveProfitData();
+            // Adjust warrant for newly priced items
+            const added = record.items.reduce((s, it) => s + (typeof it.unitValue === 'number' ? it.unitValue * it.quantity : 0), 0) - (record.itemValue || 0);
+            if (added > 0) addToWarrant(added);
             renderProfitPopover();
         }
     }
@@ -1525,6 +1621,24 @@
         return Array.from(grouped.values()).sort((a, b) => b.key.localeCompare(a.key));
     }
 
+    function shortAmmoName(name) {
+        const specials = [
+            ['Hollow Point', 'HP'],
+            ['Piercing', 'PI'],
+            ['Incendiary', 'IN'],
+            ['Tracer', 'TR']
+        ];
+        const n = String(name || '');
+        for (const [full, short] of specials) {
+            if (n.toLowerCase().includes(full.toLowerCase())) return short;
+        }
+        return 'STD';
+    }
+    function fullAmmoName(short) {
+        const map = { HP: 'Hollow Point', PI: 'Piercing', IN: 'Incendiary', TR: 'Tracer', STD: 'Standard' };
+        return map[short] || short;
+    }
+
     function renderAmmoPopover() {
         const popover = document.querySelector('#cct-ammo-popover');
         if (!popover) return;
@@ -1541,9 +1655,15 @@
         }, { totalRounds: 0, byType: {} });
 
         const summaryEl = popover.querySelector('#cct-ammo-summary');
-        const topTypes = Object.entries(totals.byType).sort((a,b) => b[1]-a[1]).slice(0, 4);
-        summaryEl.innerHTML = `<div><small>Total rounds</small><strong>${totals.totalRounds.toLocaleString('en-US')}</strong></div>` +
-            topTypes.map(([n,q]) => `<div><small>${escapeHTML(n.split(' ').slice(0,2).join(' '))}</small><strong>${q.toLocaleString('en-US')}</strong></div>`).join('');
+        // Group summary by short code
+        const specialTotals = {};
+        for (const [full, qty] of Object.entries(totals.byType)) {
+            const special = shortAmmoName(full);
+            specialTotals[special] = (specialTotals[special] || 0) + qty;
+        }
+        const specialList = Object.entries(specialTotals).sort((a,b) => b[1]-a[1]);
+        summaryEl.innerHTML = `<div><small>Total</small><strong>${totals.totalRounds.toLocaleString('en-US')}</strong></div>` +
+            specialList.map(([n,q]) => `<div title="${escapeHTML(fullAmmoName(n))}"><small>${escapeHTML(n)}</small><strong>${q.toLocaleString('en-US')}</strong></div>`).join('');
 
         const tableEl = popover.querySelector('#cct-ammo-rows');
         const graphEl = popover.querySelector('#cct-ammo-graph');
@@ -1563,9 +1683,17 @@
         }
 
         if (rows.length) {
-            const allTypes = [...new Set(rows.flatMap(r => Object.keys(r.ammo)))].sort();
-            tableEl.innerHTML = `<div class="cct-profit-row cct-profit-row-header"><span class="cct-profit-col-date">Period</span><span class="cct-profit-col-val">Total</span>${allTypes.map(t => `<span class="cct-profit-col-val" title="${escapeHTML(t)}">${escapeHTML(t.split(' ')[0])}</span>`).join('')}</div>` +
-                rows.map(r => `<div class="cct-profit-row"><span class="cct-profit-col-date">${escapeHTML(r.key)}</span><span class="cct-profit-col-val">${r.totalRounds.toLocaleString('en-US')}</span>${allTypes.map(t => `<span class="cct-profit-col-val">${(r.ammo[t]||0).toLocaleString('en-US')}</span>`).join('')}</div>`).join('');
+            // Always show all specials + Standard (short codes), even if count is 0
+            const specialTypes = ['HP', 'PI', 'IN', 'TR', 'STD'];
+            tableEl.innerHTML = `<div class="cct-profit-row cct-profit-row-header"><span class="cct-profit-col-date">Period</span><span class="cct-profit-col-val">Total</span>${specialTypes.map(t => `<span class="cct-profit-col-val" title="${escapeHTML(fullAmmoName(t))}">${escapeHTML(t)}</span>`).join('')}</div>` +
+                rows.map(r => {
+                    const bySpecial = {};
+                    for (const [full, qty] of Object.entries(r.ammo)) {
+                        const s = shortAmmoName(full);
+                        bySpecial[s] = (bySpecial[s] || 0) + qty;
+                    }
+                    return `<div class="cct-profit-row"><span class="cct-profit-col-date">${escapeHTML(r.key)}</span><span class="cct-profit-col-val">${r.totalRounds.toLocaleString('en-US')}</span>${specialTypes.map(t => `<span class="cct-profit-col-val" title="${escapeHTML(fullAmmoName(t))}">${(bySpecial[t]||0).toLocaleString('en-US')}</span>`).join('')}</div>`;
+                }).join('');
         } else {
             tableEl.innerHTML = '<div class="cct-profit-empty">No ammo found in crimes yet.</div>';
         }
@@ -1579,24 +1707,39 @@
         popover.querySelectorAll('[data-ammo-period]').forEach((button) => button.classList.toggle('cct-profit-active', button.dataset.ammoPeriod === period));
         const resetBtn = popover.querySelector('#cct-ammo-reset');
         if (resetBtn) resetBtn.disabled = !profitRecords.some(r => r.ammo && r.ammo.length);
+
+        // Apply the same row styling as profit
+        const th = t();
+        popover.querySelectorAll('#cct-ammo-summary > div, #cct-ammo-rows .cct-profit-row:not(.cct-profit-row-header)').forEach((el) => {
+            el.style.background = th.saveBg;
+            el.style.border = `1px solid ${th.saveBorder}`;
+        });
     }
 
     function buildAmmoGraphSVG(rows) {
-        // Simple multi-line for top types; reuse style from profit graph
         const width = 360, height = 180, padding = { top: 20, right: 10, bottom: 30, left: 40 };
-        const allTypes = [...new Set(rows.flatMap(r => Object.keys(r.ammo)))];
-        const top = allTypes.map(t => [t, rows.reduce((s,r) => s + (r.ammo[t]||0), 0)]).sort((a,b)=>b[1]-a[1]).slice(0,5).map(x=>x[0]);
-        const maxY = Math.max(1, ...rows.map(r => r.totalRounds));
-        const getX = i => padding.left + (i / Math.max(1, rows.length-1)) * (width - padding.left - padding.right);
+        const specialTypes = ['HP', 'PI', 'IN', 'TR', 'STD'];
+        // Aggregate by short type per row
+        const aggRows = rows.map(r => {
+            const by = {};
+            for (const [full, qty] of Object.entries(r.ammo || {})) {
+                const s = shortAmmoName(full);
+                by[s] = (by[s] || 0) + qty;
+            }
+            return { key: r.key, by };
+        });
+        const top = specialTypes.filter(t => aggRows.some(r => (r.by[t] || 0) > 0));
+        const maxY = Math.max(1, ...aggRows.map(r => specialTypes.reduce((s, t) => s + (r.by[t] || 0), 0)));
+        const getX = i => padding.left + (i / Math.max(1, aggRows.length-1)) * (width - padding.left - padding.right);
         const getY = v => height - padding.bottom - (v / maxY) * (height - padding.top - padding.bottom);
         const colors = ['#ff6b6b','#4ecdc4','#ffe66d','#a8e6cf','#ff8b94'];
         let paths = '';
         top.forEach((type, idx) => {
-            const d = rows.map((r,i) => `${i?'L':'M'}${getX(i)},${getY(r.ammo[type]||0)}`).join(' ');
+            const d = aggRows.map((r,i) => `${i?'L':'M'}${getX(i)},${getY(r.by[type]||0)}`).join(' ');
             paths += `<path d="${d}" stroke="${colors[idx%colors.length]}" fill="none" stroke-width="2" class="cct-graph-line"/>`;
         });
-        const labels = rows.map((r,i) => `<text x="${getX(i)}" y="${height-5}" text-anchor="middle" class="cct-graph-label" font-size="9">${escapeHTML(r.key)}</text>`).join('');
-        return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${paths}${labels}</svg><div class="cct-graph-legend">${top.map((t,i)=>`<span><span class="dot" style="background:${colors[i%colors.length]}"></span>${escapeHTML(t.split(' ')[0])}</span>`).join('')}</div>`;
+        const labels = aggRows.map((r,i) => `<text x="${getX(i)}" y="${height-5}" text-anchor="middle" class="cct-graph-label" font-size="9">${escapeHTML(r.key)}</text>`).join('');
+        return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${paths}${labels}</svg><div class="cct-graph-legend">${top.map((t,i)=>`<span title="${escapeHTML(fullAmmoName(t))}"><span class="dot" style="background:${colors[i%colors.length]}"></span>${escapeHTML(t)}</span>`).join('')}</div>`;
     }
 
     function wireAmmoPopover(el) {
@@ -1678,6 +1821,7 @@
 
         if (outcome.type === 'critical') {
             chain = 0;
+            resetWarrant();
         } else if (outcome.type === 'fail') {
             chain = Math.floor(chain / 2);
         } else if (outcome.type === 'success') {
@@ -1703,12 +1847,29 @@
         return th.chainHigh;
     }
 
-    function statusText(n) {
-        if (n === 0) return 'No active chain';
-        if (n < 10) return 'Building...';
-        if (n < 30) return 'On a roll';
-        if (n < 60) return 'Hot streak';
-        return 'Unstoppable';
+    function saveWarrantBase() {
+        safeSet(STORAGE_KEY_WARRANT_BASE, String(warrantBase));
+    }
+
+    function addToWarrant(amount) {
+        if (!Number.isFinite(amount) || amount <= 0) return;
+        warrantBase += amount;
+        saveWarrantBase();
+    }
+
+    function resetWarrant() {
+        warrantBase = 0;
+        saveWarrantBase();
+    }
+
+    function estimatedWarrant() {
+        return Math.floor(warrantBase * 0.20);
+    }
+
+    function warrantTooltip() {
+        const total = warrantBase.toLocaleString('en-US');
+        const est = estimatedWarrant().toLocaleString('en-US');
+        return `Estimated arrest warrant: $${est}\n20% of $${total} crime profit since last jail.\nResets when you go to jail.`;
     }
 
     function findCrimesApp() {
@@ -2013,6 +2174,7 @@
         } else if (criticalDelta > 0) {
             if (pendingCriticalConfirm && pendingCriticalConfirm.criticalFails === current.criticalFails) {
                 chain = 0;
+                resetWarrant();
                 criticalConfirmedReset = true;
                 logDiagnostic('critical-counter-reset-confirmed', {
                     context: {
@@ -2547,7 +2709,7 @@
                 top: calc(100% + 6px);
                 right: 0;
                 z-index: 9999;
-                width: 420px;
+                width: 460px;
                 max-width: calc(100vw - 16px);
                 box-sizing: border-box;
                 max-height: min(68vh, 620px);
@@ -2565,18 +2727,66 @@
                 flex: 1;
                 min-height: 0;
             }
+            #cct-ammo-scroll-area.cct-hide-scrollbar::-webkit-scrollbar { display: none; }
+            #cct-ammo-scroll-area.cct-hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
             #cct-ammo-title { font-size: 13px; font-weight: 700; }
             #cct-ammo-periods { display: flex; gap: 4px; margin: 6px 0; align-items: center; }
-            #cct-ammo-summary { display: flex; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; }
-            #cct-ammo-summary > div { display: flex; flex-direction: column; }
-            #cct-ammo-summary small { font-size: 9px; opacity: 0.55; text-transform: uppercase; }
-            #cct-ammo-reset-row { margin-top: 8px; }
-            #cct-ammo-reset {
-                padding: 4px 9px; font-size: 11px; border-radius: 5px; cursor: pointer;
-                opacity: 0.75; transition: opacity 0.15s;
+            #cct-ammo-summary { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+            #cct-ammo-summary > div {
+                display: flex;
+                flex-direction: column;
+                min-width: 72px;
+                padding: 6px 8px;
+                border-radius: 6px;
+                background: rgba(128,128,128,0.08);
+                border: 1px solid rgba(128,128,128,0.18);
             }
-            #cct-ammo-reset:hover { opacity: 1; }
-            #cct-ammo-reset:disabled { opacity: 0.25; cursor: default; }
+            #cct-ammo-summary small { font-size: 9px; opacity: 0.55; text-transform: uppercase; white-space: nowrap; }
+            #cct-ammo-rows { display: grid; gap: 2px; margin-top: 6px; }
+            #cct-ammo-rows { display: grid; gap: 2px; margin-top: 6px; }
+            #cct-ammo-rows .cct-profit-row {
+                display: grid;
+                grid-template-columns: 80px 48px repeat(auto-fit, minmax(42px, 1fr));
+                align-items: baseline;
+                gap: 2px 4px;
+                font-size: 10px;
+                padding: 4px 5px;
+                border-radius: 5px;
+            }
+            #cct-ammo-rows .cct-profit-row-header {
+                padding-top: 0;
+                padding-bottom: 2px;
+                opacity: 0.5;
+                font-size: 9px;
+                text-transform: uppercase;
+                letter-spacing: 0.02em;
+                background: transparent;
+                border: none;
+                white-space: nowrap;
+                flex-wrap: nowrap;
+            }
+            #cct-ammo-rows .cct-profit-col-date { text-align: left; font-weight: 600; }
+            #cct-ammo-rows .cct-profit-col-val { text-align: right; opacity: 0.85; font-variant-numeric: tabular-nums; white-space: nowrap; }
+            #cct-ammo-graph { display: none; margin-top: 8px; overflow: hidden; }
+            #cct-ammo-graph.cct-open { display: block; }
+            #cct-ammo-graph svg { max-width: 100%; height: auto; }
+            #cct-ammo-reset-row {
+                margin-top: 8px;
+                text-align: right;
+            }
+            #cct-ammo-reset {
+                padding: 4px 9px;
+                font-size: 10px;
+                border-radius: 5px;
+                cursor: pointer;
+                opacity: 0.55;
+                background: transparent;
+                border: 1px solid rgba(255,60,60,0.35);
+                color: #ff5555;
+                transition: opacity 0.15s, background 0.15s;
+            }
+            #cct-ammo-reset:hover { opacity: 1; background: rgba(255,60,60,0.12); }
+            #cct-ammo-reset:disabled { opacity: 0.25; cursor: default; background: transparent; }
 
             #cct-profit-popover {
                 display: none;
@@ -2780,11 +2990,11 @@
                             stroke-dashoffset="${CIRC}"
                             stroke="#00ff66"></circle>
                     </svg>
-                    <div id="cct-ring-label">0</div>
+                    <div id="cct-ring-label" title="Current crime chain">0</div>
                 </div>
                 <div id="cct-text">
-                    <div id="cct-label">Crime Chain</div>
-                    <div id="cct-status">No active chain</div>
+                    <div id="cct-label">Estimated Warrant</div>
+                    <div id="cct-status" title="">$0</div>
                 </div>
             </div>
             <button id="cct-theme-toggle" class="cct-icon-btn" type="button" title="Toggle light/dark mode">${isDark ? SUN_ICON : MOON_ICON}</button>
@@ -2815,53 +3025,6 @@
                     <ul id="cct-log-list"></ul>
                     <button id="cct-log-clear" type="button">Clear log</button>
                 </details>
-                <div class="cct-version-footer">Version ${VERSION}</div>
-            </div>
-
-            <div id="cct-ammo-popover" data-period="day" data-view="table">
-                <div id="cct-ammo-title">Ammo Found <span style="font-size: 9px; opacity: 0.5; font-weight: normal; margin-left: 4px;">v${VERSION}</span></div>
-                <div id="cct-ammo-periods">
-                    <button class="cct-profit-period" data-ammo-period="day" type="button">Day</button>
-                    <button class="cct-profit-period" data-ammo-period="week" type="button">Week</button>
-                    <button class="cct-profit-period" data-ammo-period="month" type="button">Month</button>
-                    <button class="cct-profit-period" data-ammo-period="year" type="button">Year</button>
-                    <button id="cct-ammo-view-toggle" class="cct-icon-btn" type="button" title="Toggle Graph View" style="margin-left: auto; opacity: 0.6;">${CHART_ICON}</button>
-                </div>
-                <div id="cct-ammo-scroll-area">
-                    <div id="cct-ammo-summary"></div>
-                    <div id="cct-ammo-rows"></div>
-                    <div id="cct-ammo-graph"></div>
-                </div>
-                <div id="cct-ammo-reset-row">
-                    <button id="cct-ammo-reset" type="button">Reset ammo history</button>
-                </div>
-                <div class="cct-version-footer">Version ${VERSION}</div>
-            </div>
-            <div id="cct-profit-popover" data-period="day" data-view="table">
-                <div id="cct-profit-title">Crime Profit <span style="font-size: 9px; opacity: 0.5; font-weight: normal; margin-left: 4px;">v${VERSION}</span><button id="cct-debug-toggle" class="cct-icon-btn" type="button" title="Debug nerve tracking">${BUG_ICON}</button></div>
-                <div id="cct-profit-periods">
-                    <button class="cct-profit-period" data-profit-period="day" type="button">Day</button>
-                    <button class="cct-profit-period" data-profit-period="week" type="button">Week</button>
-                    <button class="cct-profit-period" data-profit-period="month" type="button">Month</button>
-                    <button class="cct-profit-period" data-profit-period="year" type="button">Year</button>
-                    <button id="cct-profit-view-toggle" class="cct-icon-btn" type="button" title="Toggle Graph View" style="margin-left: auto; opacity: 0.6;">${CHART_ICON}</button>
-                </div>
-                <div id="cct-profit-scroll-area">
-                    <div id="cct-profit-summary"></div>
-                    <div id="cct-profit-rows"></div>
-                    <div id="cct-profit-graph"></div>
-                </div>
-                <div id="cct-debug-panel">
-                    <div id="cct-debug-actions">
-                        <button id="cct-debug-refresh" type="button">Refresh</button>
-                        <button id="cct-debug-copy" type="button">Copy report</button>
-                        <button id="cct-debug-clear" type="button">Reset trace</button>
-                    </div>
-                    <pre id="cct-debug-output"></pre>
-                </div>
-                <div id="cct-profit-reset-row">
-                    <button id="cct-profit-reset" type="button">Reset profit history</button>
-                </div>
                 <details id="cct-onedrive-section">
                     <summary>☁ OneDrive backup <span id="cct-onedrive-success-dot" class="cct-sync-on-dot" title="OneDrive upload succeeded within the last 24 hours" style="display:${odRecentSuccess() ? 'inline-block' : 'none'};"></span> <span class="cct-info-icon" tabindex="0"><span class="cct-info-glyph">ⓘ</span><span class="cct-tooltip">Optional. OneDrive backup stores your Crime Profit history in your own Microsoft OneDrive account. Connect only if you want cloud backups.</span></span></summary>
                     <div id="cct-onedrive-actions">
@@ -2894,6 +3057,53 @@
                     </div>
                     <span id="cct-sync-hint">Same token on both devices links them. Keep it private — it works like a password. Only Crime Profit history syncs; your chain and settings stay local.</span>
                 </details>
+                <div class="cct-version-footer">Version ${VERSION}</div>
+            </div>
+
+            <div id="cct-ammo-popover" data-period="day" data-view="table">
+                <div id="cct-ammo-title">Ammo Found</div>
+                <div id="cct-ammo-periods">
+                    <button class="cct-profit-period" data-ammo-period="day" type="button">Day</button>
+                    <button class="cct-profit-period" data-ammo-period="week" type="button">Week</button>
+                    <button class="cct-profit-period" data-ammo-period="month" type="button">Month</button>
+                    <button class="cct-profit-period" data-ammo-period="year" type="button">Year</button>
+                    <button id="cct-ammo-view-toggle" class="cct-icon-btn" type="button" title="Toggle Graph View" style="margin-left: auto; opacity: 0.6;">${CHART_ICON}</button>
+                </div>
+                <div id="cct-ammo-scroll-area">
+                    <div id="cct-ammo-summary"></div>
+                    <div id="cct-ammo-rows"></div>
+                    <div id="cct-ammo-graph"></div>
+                </div>
+                <div id="cct-ammo-reset-row">
+                    <button id="cct-ammo-reset" type="button">Reset ammo history</button>
+                </div>
+                <div class="cct-version-footer">Version ${VERSION}</div>
+            </div>
+            <div id="cct-profit-popover" data-period="day" data-view="table">
+                <div id="cct-profit-title">Crime Profit <button id="cct-debug-toggle" class="cct-icon-btn" type="button" title="Debug nerve tracking">${BUG_ICON}</button></div>
+                <div id="cct-profit-periods">
+                    <button class="cct-profit-period" data-profit-period="day" type="button">Day</button>
+                    <button class="cct-profit-period" data-profit-period="week" type="button">Week</button>
+                    <button class="cct-profit-period" data-profit-period="month" type="button">Month</button>
+                    <button class="cct-profit-period" data-profit-period="year" type="button">Year</button>
+                    <button id="cct-profit-view-toggle" class="cct-icon-btn" type="button" title="Toggle Graph View" style="margin-left: auto; opacity: 0.6;">${CHART_ICON}</button>
+                </div>
+                <div id="cct-profit-scroll-area">
+                    <div id="cct-profit-summary"></div>
+                    <div id="cct-profit-rows"></div>
+                    <div id="cct-profit-graph"></div>
+                </div>
+                <div id="cct-debug-panel">
+                    <div id="cct-debug-actions">
+                        <button id="cct-debug-refresh" type="button">Refresh</button>
+                        <button id="cct-debug-copy" type="button">Copy report</button>
+                        <button id="cct-debug-clear" type="button">Reset trace</button>
+                    </div>
+                    <pre id="cct-debug-output"></pre>
+                </div>
+                <div id="cct-profit-reset-row">
+                    <button id="cct-profit-reset" type="button">Reset profit history</button>
+                </div>
                 <div class="cct-version-footer">Version ${VERSION}</div>
             </div>
         `;
@@ -3030,8 +3240,6 @@
 
         wireViewportClampOnce();
         wireInfoIconOnce();
-        wireSyncUI(popover);
-        wireOneDriveUI(popover);
         odUpdateDot();
         wireDebugUI(popover);
     }
@@ -3127,6 +3335,9 @@
         wireOutsideClickOnce();
         wireViewportClampOnce();
         wireInfoIconOnce();
+        wireSyncUI(popover);
+        wireOneDriveUI(popover);
+        odUpdateDot();
 
         el.querySelector('#cct-chain-save').addEventListener('click', () => {
             const input = el.querySelector('#cct-chain-input');
@@ -3186,7 +3397,10 @@
         arc.style.strokeDashoffset = offset;
         arc.style.stroke = color;
         label.textContent = String(chain);
-        status.textContent = statusText(chain);
+        label.title = `Crime chain: ${chain}`;
+        const warrant = estimatedWarrant();
+        status.textContent = warrant > 0 ? `$${warrant.toLocaleString('en-US')}` : '$0';
+        status.title = warrantTooltip();
         if (manual && document.activeElement !== manual) manual.value = chain;
 
         if (animate) {
@@ -3536,6 +3750,24 @@
         odSchedule();
         console.log(`[CCT v${VERSION}] Script started; waiting for Crimes interface if it is not mounted yet.`);
     }
+
+    // Expose a console helper so ammo can be inspected from the page console
+    (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).cctDumpAmmo = function () {
+        const withAmmo = profitRecords.filter(r => r.ammo && r.ammo.length);
+        console.log(`[CCT] Total records: ${profitRecords.length}`);
+        console.log(`[CCT] Records with ammo: ${withAmmo.length}`);
+        if (withAmmo.length) {
+            console.table(withAmmo.slice(0, 15).map(r => ({
+                time: (r.ts || '').slice(11, 19),
+                ammo: (r.ammo || []).map(a => `${a.quantity}x ${a.name}`).join(', ')
+            })));
+        } else {
+            console.log('[CCT] No ammo recorded yet.');
+        }
+        const recentItems = profitRecords.slice(0, 10).flatMap(r => (r.items || []).map(i => i.name)).filter(Boolean);
+        console.log('[CCT] Recent item names:', recentItems.length ? recentItems : '(none)');
+        return { total: profitRecords.length, withAmmo: withAmmo.length, ammo: withAmmo };
+    };
 
     init();
 })();
