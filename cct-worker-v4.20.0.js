@@ -177,7 +177,12 @@ export default {
             try { const raw = await env.CCT_SYNC.get(key); if (raw) existing = JSON.parse(raw); } catch (_) { existing = null; }
             // Newer jail/reset epochs win. Within an epoch the first baseline
             // stays authoritative; running earnings are derived from synced records.
-            const chosen = !existing || (state.reset === true && state.resetAt > existing.resetAt) ? state : existing;
+            let chosen;
+            if (!existing) chosen = state;
+            else if (state.reset === true && state.resetAt > existing.resetAt) chosen = state;
+            else if (state.resetAt === existing.resetAt && state.baseline > existing.baseline) {
+                chosen = { ...existing, baseline: state.baseline, updatedAt: Math.max(existing.updatedAt || 0, state.updatedAt) };
+            } else chosen = existing;
             await env.CCT_SYNC.put(key, JSON.stringify(chosen));
             return json({ ok: true, state: chosen });
         }
