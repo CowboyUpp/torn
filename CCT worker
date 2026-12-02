@@ -1,0 +1,215 @@
+// Crime Chain Tracker — cross-device Crime Profit sync backend
+// Deploy target: Cloudflare Workers (free tier)
+//
+// Adds GET/POST /warrant-log for the warrant estimate history.
+
+const MAX_RECORDS_PER_TOKEN = 4000;
+const MAX_RECORD_AGE_DAYS = 400;
+const MAX_PUSH_BATCH = 500;
+const MAX_WARRANT_LOG = 50;
+const TOKEN_RE = /^[a-zA-Z0-9_-]{16,64}$/;
+
+function cors(resp) {
+    resp.headers.set('Access-Control-Allow-Origin', '*');
+    resp.headers.set('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    resp.headers.set('Access-Control-Allow-Headers', 'Content-Type');
+    return resp;
+}
+
+function json(data, status = 200) {
+    return cors(new Response(JSON.stringify(data), {
+        status,
+        headers: { 'Content-Type': 'application/json' },
+    }));
+}
+
+function isValidToken(token) {
+    return typeof token === 'string' && TOKEN_RE.test(token);
+}
+
+function isValidRecord(r) {
+    return r && typeof r === 'object'
+        && typeof r.id === 'string' && r.id.length > 0 && r.id.length <= 80
+        && typeof r.ts === 'string' && !Number.isNaN(Date.parse(r.ts))
+        && typeof r.cash === 'number' && Number.isFinite(r.cash)
+        && typeof r.itemValue === 'number' && Number.isFinite(r.itemValue)
+        && typeof r.total === 'number' && Number.isFinite(r.total)
+        && Array.isArray(r.items) && r.items.length <= 50
+        && (r.nerve === null || (typeof r.nerve === 'number' && Number.isFinite(r.nerve)));
+}
+
+function isValidWarrantLogEntry(e) {
+    return e && typeof e === 'object'
+        && typeof e.time === 'number' && Number.isFinite(e.time) && e.time > 0
+        && typeof e.estimated === 'number' && Number.isFinite(e.estimated) && e.estimated >= 0
+        && typeof e.warrantBase === 'number' && Number.isFinite(e.warrantBase) && e.warrantBase >= 0
+        && typeof e.reason === 'string' && e.reason.length > 0 && e.reason.length <= 40
+        && (e.actual == null || (typeof e.actual === 'number' && Number.isFinite(e.actual) && e.actual >= 0));
+}
+
+async function readBlob(kv, token) {
+    const raw = await kv.get(`records:${token}`);
+    if (!raw) return [];
+    try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+        return [];
+    }
+}
+
+async function writeBlob(kv, token, records) {
+    await kv.put(`records:${token}`, JSON.stringify(records));
+}
+
+function pruneAndCap(records) {
+    const cutoff = Date.now() - MAX_RECORD_AGE_DAYS * 86400000;
+    let pruned = records.filter((r) => {
+        const t = Date.parse(r.ts);
+        return Number.isFinite(t) && t >= cutoff;
+    });
+    pruned.sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts));
+    if (pruned.length > MAX_RECORDS_PER_TOKEN) pruned = pruned.slice(0, MAX_RECORDS_PER_TOKEN);
+    return pruned;
+}
+
+function mergeWarrantLogs(existing, incoming) {
+    const byTime = new Map();
+    for (const e of [...existing, ...incoming]) {
+        if (!isValidWarrantLogEntry(e)) continue;
+        const prev = byTime.get(e.time);
+        // Prefer the entry that has an actual amount if both exist
+        if (!prev || (e.actual != null && prev.actual == null)) byTime.set(e.time, e);
+    }
+    return [...byTime.values()]
+        .sort((a, b) => b.time - a.time)
+        .slice(0, MAX_WARRANT_LOG);
+}
+
+export default {
+    async fetch(request, env) {
+        const url = new URL(request.url);
+
+        if (request.method === 'OPTIONS') {
+            return cors(new Response(null, { status: 204 }));
+        }
+
+        if (url.pathname === '/records' && request.method === 'POST') {
+            let body;
+            try { body = await request.json(); } catch (_) { return json({ error: 'invalid-json' }, 400); }
+            const { token, records } = body || {};
+            if (!isValidToken(token)) return json({ error: 'invalid-token' }, 400);
+            if (!Array.isArray(records) || records.length === 0) return json({ error: 'no-records' }, 400);
+            if (records.length > MAX_PUSH_BATCH) return json({ error: 'batch-too-large' }, 400);
+            if (!records.every(isValidRecord)) return json({ error: 'invalid-record-shape' }, 400);
+
+            const existing = await readBlob(env.CCT_SYNC, token);
+            const existingIds = new Set(existing.map((r) => r.id));
+            const merged = existing.slice();
+            for (const r of records) {
+                if (!existingIds.has(r.id)) {
+                    merged.push(r);
+                    existingIds.add(r.id);
+                }
+            }
+            const final = pruneAndCap(merged);
+            await writeBlob(env.CCT_SYNC, token, final);
+            return json({ ok: true, count: final.length });
+        }
+
+        if (url.pathname === '/records' && request.method === 'GET') {
+            const token = url.searchParams.get('token');
+            const since = Number(url.searchParams.get('since') || 0);
+            if (!isValidToken(token)) return json({ error: 'invalid-token' }, 400);
+            const all = await readBlob(env.CCT_SYNC, token);
+            const filtered = since ? all.filter((r) => Date.parse(r.ts) > since) : all;
+            return json({ ok: true, records: filtered });
+        }
+
+        if (url.pathname === '/warrant' && request.method === 'GET') {
+            const token = url.searchParams.get('token');
+            if (!isValidToken(token)) return json({ error: 'invalid-token' }, 400);
+            let state = null;
+            try { const raw = await env.CCT_SYNC.get(`warrant:${token}`); if (raw) state = JSON.parse(raw); } catch (_) { state = null; }
+            return json({ ok: true, state });
+        }
+
+        if (url.pathname === '/warrant' && request.method === 'POST') {
+            let body;
+            try { body = await request.json(); } catch (_) { return json({ error: 'invalid-json' }, 400); }
+            const { token, state } = body || {};
+            if (!isValidToken(token)) return json({ error: 'invalid-token' }, 400);
+            if (!state || typeof state !== 'object' ||
+                typeof state.baseline !== 'number' || !Number.isFinite(state.baseline) || state.baseline < 0 ||
+                typeof state.resetAt !== 'number' || !Number.isFinite(state.resetAt) || state.resetAt <= 0 ||
+                typeof state.updatedAt !== 'number' || !Number.isFinite(state.updatedAt) || state.updatedAt <= 0 || typeof state.reset !== 'boolean') {
+                return json({ error: 'invalid-warrant-state' }, 400);
+            }
+            const key = `warrant:${token}`;
+            let existing = null;
+            try { const raw = await env.CCT_SYNC.get(key); if (raw) existing = JSON.parse(raw); } catch (_) { existing = null; }
+            let chosen;
+            if (!existing) chosen = state;
+            else if (state.reset === true && state.resetAt > existing.resetAt) chosen = state;
+            else if (state.resetAt === existing.resetAt && state.baseline > existing.baseline) {
+                chosen = { ...existing, baseline: state.baseline, updatedAt: Math.max(existing.updatedAt || 0, state.updatedAt) };
+            } else chosen = existing;
+            await env.CCT_SYNC.put(key, JSON.stringify(chosen));
+            return json({ ok: true, state: chosen });
+        }
+
+        // GET /warrant-log?token=...
+        if (url.pathname === '/warrant-log' && request.method === 'GET') {
+            const token = url.searchParams.get('token');
+            if (!isValidToken(token)) return json({ error: 'invalid-token' }, 400);
+            let log = [];
+            try { const raw = await env.CCT_SYNC.get(`warrantlog:${token}`); if (raw) log = JSON.parse(raw); } catch (_) { log = []; }
+            if (!Array.isArray(log)) log = [];
+            return json({ ok: true, log });
+        }
+
+        // POST /warrant-log { token, log: [...] }
+        if (url.pathname === '/warrant-log' && request.method === 'POST') {
+            let body;
+            try { body = await request.json(); } catch (_) { return json({ error: 'invalid-json' }, 400); }
+            const { token, log } = body || {};
+            if (!isValidToken(token)) return json({ error: 'invalid-token' }, 400);
+            if (!Array.isArray(log)) return json({ error: 'invalid-log' }, 400);
+            if (log.length > MAX_WARRANT_LOG) return json({ error: 'log-too-large' }, 400);
+            if (!log.every(isValidWarrantLogEntry)) return json({ error: 'invalid-log-entry' }, 400);
+
+            const key = `warrantlog:${token}`;
+            let existing = [];
+            try { const raw = await env.CCT_SYNC.get(key); if (raw) existing = JSON.parse(raw); } catch (_) { existing = []; }
+            if (!Array.isArray(existing)) existing = [];
+            const merged = mergeWarrantLogs(existing, log);
+            await env.CCT_SYNC.put(key, JSON.stringify(merged));
+            return json({ ok: true, log: merged });
+        }
+
+        if (url.pathname === '/admin/stats' && request.method === 'GET') {
+            const key = url.searchParams.get('key');
+            if (!env.ADMIN_KEY || key !== env.ADMIN_KEY) return json({ error: 'unauthorized' }, 401);
+            const list = await env.CCT_SYNC.list({ prefix: 'records:' });
+            const stats = [];
+            for (const item of list.keys) {
+                const raw = await env.CCT_SYNC.get(item.name);
+                let count = 0;
+                let newest = 0;
+                try {
+                    const parsed = JSON.parse(raw || '[]');
+                    count = parsed.length;
+                    newest = parsed.reduce((max, r) => Math.max(max, Date.parse(r.ts) || 0), 0);
+                } catch (_) {}
+                stats.push({
+                    tokenPrefix: item.name.replace('records:', '').slice(0, 8) + '…',
+                    recordCount: count,
+                    newestRecordAt: newest ? new Date(newest).toISOString() : null,
+                });
+            }
+            return json({ ok: true, tokenCount: stats.length, tokens: stats });
+        }
+
+        return json({ error: 'not-found' }, 404);
+    },
+};
