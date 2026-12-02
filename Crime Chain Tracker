@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         Crime Chain Tracker
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      4.19.0
-// @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), ammo found in crimes, and estimated arrest warrant. Opt-in cross-device sync.
+// @version      4.21.3
+// @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), ammo found in crimes, and estimated arrest warrant (with reset log). Opt-in cross-device sync.
 // @author       cowboyup
 // @match        https://www.torn.com/page.php?sid=crimes*
+// @match        https://www.torn.com/jail.php*
+// @match        https://www.torn.com/events.php*
 // @run-at       document-idle
 // @license      MIT; https://opensource.org/licenses/MIT
 // @grant        GM_getValue
@@ -21,7 +23,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '4.19.0';
+    const VERSION = '4.21.3';
     const SYNC_WORKER_URL = 'https://cct-sync.selbaer.workers.dev';
     installCrimeAttemptInterceptor();
     const STORAGE_KEY_CHAIN = 'cct_chain_v4';
@@ -42,6 +44,8 @@
     const OD_FOLDER = 'Crime Profit Monitor';
     const STORAGE_KEY_NERVE_USED = 'cct_nerve_used_by_type_v1';
     const STORAGE_KEY_WARRANT_BASE = 'cct_warrant_base_v1';
+    const STORAGE_KEY_WARRANT_STATE = 'cct_warrant_state_v1';
+    const STORAGE_KEY_WARRANT_LOG = 'cct_warrant_log_v1';
     const NERVE_MAX_SPEND_PER_RESPONSE = 25;
     const CORRECTION_LOG_MAX = 15;
     const DIAGNOSTIC_LOG_MAX = 10;
@@ -68,6 +72,7 @@
     let chain = clampChain(parseInt(safeGet(STORAGE_KEY_CHAIN, '0'), 10) || 0);
     // Estimated arrest warrant base (total crime profit since last jail)
     let warrantBase = Number(safeGet(STORAGE_KEY_WARRANT_BASE, '0')) || 0;
+    let warrantLog = (() => { try { const v = JSON.parse(safeGet(STORAGE_KEY_WARRANT_LOG, '[]')); return Array.isArray(v) ? v : []; } catch (_) { return []; } })();
     // Auto-detect Torn theme (body.dark-mode); fall back to stored preference
     function detectTornTheme() {
         return document.body && document.body.classList.contains('dark-mode');
@@ -91,6 +96,9 @@
     let confirmedCriticalFails = null;
     let profitRecords = readProfitRecords();
     let itemPriceCache = readItemPriceCache();
+    let warrantState = readWarrantState();
+    if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now(), reset: false }; saveWarrantState(); }
+    recalculateWarrantBase();
     let syncEnabled = safeGet(STORAGE_KEY_SYNC_ENABLED, '0') === '1';
     let syncToken = safeGet(STORAGE_KEY_SYNC_TOKEN, '');
     let syncPushCursor = Number(safeGet(STORAGE_KEY_SYNC_PUSH_CURSOR, '0')) || 0;
@@ -107,6 +115,7 @@
     let odTimer = null;
     let odPoll = null;
     let graphVisibility = { cash: true, items: true, total: true };
+    let ammoGraphVisibility = { TOTAL: true, HP: true, PI: true, IN: true, TR: true, STD: true };
     let nerveTracker = { last: null, pendingSpend: null, pendingAt: 0, warnedMissing: false, totalDrops: 0, totalRegen: 0, totalConsumed: 0, totalExpired: 0 };
     const TRACE_MAX = 150;
     // Torn's lifetime nerve counter (DB.currentUserStats.nerveUsed) is PER CRIME TYPE (typeID in the request URL).
@@ -473,10 +482,26 @@
         if (c.status < 200 || c.status >= 300) throw Error('OneDrive folder creation failed: HTTP ' + c.status); return odFolderId = JSON.parse(c.responseText).id;
     }
     async function odUpload(token, folder, name, body) {
-        const url = 'https://graph.microsoft.com/v1.0/me/drive/items/' + encodeURIComponent(folder) + ':/' + encodeURIComponent(name) + ':/content';
-        const r = await odRequest('PUT', url, token, body, { 'Content-Type': 'application/json' }); if (r.status < 200 || r.status >= 300) throw Error('Upload failed: HTTP ' + r.status);
+        // PUT with conflictBehavior=replace forces overwrite of existing file
+        const url = 'https://graph.microsoft.com/v1.0/me/drive/items/' + encodeURIComponent(folder) + ':/' + encodeURIComponent(name) + ':/content?@microsoft.graph.conflictBehavior=replace';
+        const r = await odRequest('PUT', url, token, body, { 'Content-Type': 'application/json' });
+        if (r.status < 200 || r.status >= 300) throw Error('Upload failed: HTTP ' + r.status);
+        // Best-effort: prune old versions of this file so history doesn't accumulate
+        try {
+            const item = JSON.parse(r.responseText || '{}');
+            if (item.id) {
+                const vUrl = 'https://graph.microsoft.com/v1.0/me/drive/items/' + encodeURIComponent(item.id) + '/versions';
+                const vr = await odRequest('GET', vUrl, token);
+                if (vr.status >= 200 && vr.status < 300) {
+                    const versions = (JSON.parse(vr.responseText || '{}').value || []).slice(1); // keep newest
+                    for (const v of versions.slice(0, 10)) {
+                        if (v.id) await odRequest('DELETE', vUrl + '/' + encodeURIComponent(v.id), token);
+                    }
+                }
+            }
+        } catch (_) { /* version cleanup is best-effort */ }
     }
-    function odPayload() { return JSON.stringify({ schema: 'cct-crime-profit-backup', schemaVersion: 1, scriptVersion: VERSION, exportedAt: new Date().toISOString(), timezone: 'Torn City Time (UTC)', profitRecords, itemPriceCache }, null, 2); }
+    function odPayload() { return JSON.stringify({ schema: 'cct-crime-profit-backup', schemaVersion: 2, scriptVersion: VERSION, exportedAt: new Date().toISOString(), timezone: 'Torn City Time (UTC)', profitRecords, itemPriceCache, warrantState, warrantLog }, null, 2); }
     async function odBackup(opts = {}) {
         if (odBusy) return; odBusy = true;
         try { const token = await odToken(); const folder = await odFolder(token); const day = new Date().toISOString().slice(0,10); const body = odPayload(); odStatus('Uploading backup…');
@@ -488,15 +513,15 @@
         if (!odTimer) { const n = new Date(); n.setUTCHours(24,0,5,0); odTimer = setTimeout(() => { odTimer = null; odSchedule(); }, Math.max(1000, n.getTime() - Date.now())); }
     }
     async function odRestore() {
-        if (!window.confirm('Restore from OneDrive latest.json? This replaces local Crime Profit records and item-price cache.')) return;
+        if (!window.confirm('Restore from OneDrive latest.json? This replaces local Crime Profit records and item-price cache, and restores the warrant estimate when the backup contains it.')) return;
         try { const token = await odToken(); const folder = await odFolder(token); const url = 'https://graph.microsoft.com/v1.0/me/drive/items/' + encodeURIComponent(folder) + ':/latest.json:/content'; const r = await odRequest('GET', url, token);
             if (r.status < 200 || r.status >= 300) throw Error('Download failed: HTTP ' + r.status); const d = JSON.parse(r.responseText);
-            if (d.schema !== 'cct-crime-profit-backup' || d.schemaVersion !== 1 || !Array.isArray(d.profitRecords) || !d.itemPriceCache || typeof d.itemPriceCache !== 'object') throw Error('Invalid backup file');
-            profitRecords = d.profitRecords; itemPriceCache = d.itemPriceCache; saveProfitData(); renderProfitPopover(); odStatus('Restored ' + profitRecords.length.toLocaleString('en-US') + ' records');
+            if (d.schema !== 'cct-crime-profit-backup' || (d.schemaVersion !== 1 && d.schemaVersion !== 2) || !Array.isArray(d.profitRecords) || !d.itemPriceCache || typeof d.itemPriceCache !== 'object') throw Error('Invalid backup file');
+            const preservedWarrant = warrantBase; profitRecords = d.profitRecords; itemPriceCache = d.itemPriceCache; if (Array.isArray(d.warrantLog)) { warrantLog = d.warrantLog.slice(0, 50); saveWarrantLog(); } if (isValidWarrantState(d.warrantState)) { warrantState = normalizeWarrantState(d.warrantState); saveWarrantState(); } else { warrantState = { baseline: preservedWarrant, resetAt: Math.max(Date.now(), Number(warrantState?.resetAt || 0) + 1), updatedAt: Date.now(), reset: true }; saveWarrantState(); } recalculateWarrantBase(); saveProfitData(); renderProfitPopover(); render(false); odStatus('Restored ' + profitRecords.length.toLocaleString('en-US') + ' records');
         } catch (e) { odStatus('Restore failed: ' + e.message); }
     }
     function odExport() { const b = new Blob([odPayload()], { type: 'application/json' }); const u = URL.createObjectURL(b); const a = document.createElement('a'); a.href = u; a.download = 'Crime-Profit-Backup-' + new Date().toISOString().slice(0,10) + '.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 1000); }
-    function odImport(file) { if (!file) return; const reader = new FileReader(); reader.onload = () => { try { const d = JSON.parse(String(reader.result || '{}')); if (d.schema !== 'cct-crime-profit-backup' || d.schemaVersion !== 1 || !Array.isArray(d.profitRecords) || !d.itemPriceCache || typeof d.itemPriceCache !== 'object') throw Error('Invalid backup file'); if (!window.confirm('Import this backup and replace local records and item-price cache?')) return; profitRecords = d.profitRecords; itemPriceCache = d.itemPriceCache; saveProfitData(); renderProfitPopover(); odStatus('Imported ' + profitRecords.length.toLocaleString('en-US') + ' records'); } catch (e) { odStatus('Import failed: ' + e.message); } }; reader.readAsText(file); }
+    function odImport(file) { if (!file) return; const reader = new FileReader(); reader.onload = () => { try { const d = JSON.parse(String(reader.result || '{}')); if (d.schema !== 'cct-crime-profit-backup' || (d.schemaVersion !== 1 && d.schemaVersion !== 2) || !Array.isArray(d.profitRecords) || !d.itemPriceCache || typeof d.itemPriceCache !== 'object') throw Error('Invalid backup file'); if (!window.confirm('Import this backup and replace local records and item-price cache? A warrant estimate is restored if the backup contains one.')) return; const preservedWarrant = warrantBase; profitRecords = d.profitRecords; itemPriceCache = d.itemPriceCache; if (Array.isArray(d.warrantLog)) { warrantLog = d.warrantLog.slice(0, 50); saveWarrantLog(); } if (isValidWarrantState(d.warrantState)) { warrantState = normalizeWarrantState(d.warrantState); saveWarrantState(); } else { warrantState = { baseline: preservedWarrant, resetAt: Math.max(Date.now(), Number(warrantState?.resetAt || 0) + 1), updatedAt: Date.now(), reset: true }; saveWarrantState(); } recalculateWarrantBase(); saveProfitData(); renderProfitPopover(); render(false); odStatus('Imported ' + profitRecords.length.toLocaleString('en-US') + ' records'); } catch (e) { odStatus('Import failed: ' + e.message); } }; reader.readAsText(file); }
     function resetProfitData() {
         const count = profitRecords.length;
         if (!count) return;
@@ -505,7 +530,10 @@
             `Wipe your Crime Profit history?\n\nThis permanently deletes all ${count.toLocaleString('en-US')} tracked ${noun} — every $ and item you've captured — and can't be undone.\n\nYour crime chain and settings are not affected.`
         );
         if (!confirmed) return;
+        warrantState = { baseline: warrantBase, resetAt: Math.max(Date.now(), Number(warrantState?.resetAt || 0) + 1), updatedAt: Date.now(), reset: true };
+        saveWarrantState();
         profitRecords = [];
+        recalculateWarrantBase();
         saveProfitData();
         renderProfitPopover();
     }
@@ -606,13 +634,58 @@
         }
     }
 
+    function normalizeWarrantState(state) {
+        return { baseline: Math.max(0, Number(state.baseline) || 0), resetAt: Math.max(1, Math.floor(Number(state.resetAt) || Date.now())), updatedAt: Math.max(1, Math.floor(Number(state.updatedAt) || Date.now())), reset: state.reset === true };
+    }
+    function isValidWarrantState(state) {
+        return !!state && typeof state === 'object' && Number.isFinite(state.baseline) && state.baseline >= 0 && Number.isFinite(state.resetAt) && state.resetAt > 0 && Number.isFinite(state.updatedAt) && state.updatedAt > 0 && typeof state.reset === 'boolean';
+    }
+    async function syncWarrantState() {
+        if (!syncEnabled || !syncToken) return;
+        if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now(), reset: false }; saveWarrantState(); }
+        const local = normalizeWarrantState(warrantState);
+        const result = await syncRequest('GET', `/warrant?token=${encodeURIComponent(syncToken)}`, { failLabel: 'Warrant sync', diagKey: 'warrant-pull-failed', retryStatus: 'Warrant sync failed — will retry', diagErrKey: 'warrant-pull-error' });
+        if (!result.ok) return;
+        let body; try { body = JSON.parse(result.res.responseText); } catch (_) { body = null; }
+        const remote = body && isValidWarrantState(body.state) ? normalizeWarrantState(body.state) : null;
+        if (remote && (remote.resetAt > local.resetAt || (remote.resetAt === local.resetAt && remote.baseline >= local.baseline))) { warrantState = remote; saveWarrantState(); }
+        else {
+            const pushed = await syncRequest('POST', '/warrant', { data: JSON.stringify({ token: syncToken, state: local }), failLabel: 'Warrant push', diagKey: 'warrant-push-failed', retryStatus: 'Warrant sync failed — will retry', diagErrKey: 'warrant-push-error' });
+            if (pushed.ok) { try { const response = JSON.parse(pushed.res.responseText); if (isValidWarrantState(response.state)) { warrantState = normalizeWarrantState(response.state); saveWarrantState(); } } catch (_) { /* Retry on next sync. */ } }
+        }
+        recalculateWarrantBase();
+    }
+
+    async function syncWarrantLog() {
+        if (!syncEnabled || !syncToken) return;
+        const result = await syncRequest('GET', `/warrant-log?token=${encodeURIComponent(syncToken)}`, { failLabel: 'Warrant log sync', diagKey: 'warrant-log-pull-failed', retryStatus: 'Warrant log sync failed — will retry', diagErrKey: 'warrant-log-pull-error' });
+        if (!result.ok) return;
+        let body; try { body = JSON.parse(result.res.responseText); } catch (_) { body = null; }
+        const remote = (body && Array.isArray(body.log)) ? body.log : [];
+        const byTime = new Map();
+        for (const e of [...remote, ...warrantLog]) {
+            if (!e || typeof e.time !== 'number') continue;
+            const prev = byTime.get(e.time);
+            if (!prev || (e.actual != null && prev.actual == null)) byTime.set(e.time, e);
+        }
+        const merged = [...byTime.values()].sort((a, b) => b.time - a.time).slice(0, 50);
+        const changed = JSON.stringify(merged) !== JSON.stringify(warrantLog);
+        if (changed) {
+            warrantLog = merged;
+            saveWarrantLog();
+            renderWarrantLog();
+        }
+        // Push merged log so other devices get it
+        await syncRequest('POST', '/warrant-log', { data: JSON.stringify({ token: syncToken, log: merged }), failLabel: 'Warrant log push', diagKey: 'warrant-log-push-failed', retryStatus: 'Warrant log sync failed — will retry', diagErrKey: 'warrant-log-push-error' });
+    }
+
     async function pushProfitRecords() {
-        if (!syncEnabled || !syncToken || !profitRecords.length) return;
+        if (!syncEnabled || !syncToken) return;
 
         const pending = profitRecords            .filter((r) => new Date(r.ts).getTime() > syncPushCursor)
             .sort((a, b) => new Date(a.ts) - new Date(b.ts))
             .slice(0, SYNC_PUSH_BATCH_MAX);
-        if (!pending.length) return;
+        if (!pending.length) { await syncWarrantState(); await syncWarrantLog(); return; }
 
         const result = await syncRequest('POST', '/records', {
             data: JSON.stringify({ token: syncToken, records: pending }),
@@ -625,6 +698,8 @@
 
         const newest = Math.max(...pending.map((r) => new Date(r.ts).getTime()));
         saveSyncPushCursor(newest);
+        await syncWarrantState();
+        await syncWarrantLog();
         setSyncStatus(`Synced ✓ ${relativeTime(Date.now())}`);
     }
 
@@ -643,6 +718,9 @@
         try { body = JSON.parse(result.res.responseText); } catch (_) { body = null; }
         const incoming = (body && Array.isArray(body.records)) ? body.records : [];
         if (!incoming.length) {
+            await syncWarrantState();
+            await syncWarrantLog();
+            recalculateWarrantBase();
             setSyncStatus(`Synced ✓ ${relativeTime(Date.now())}`);
             return;
         }
@@ -661,6 +739,10 @@
             saveProfitData();
             renderProfitPopover();
         }
+        await syncWarrantState();
+        await syncWarrantLog();
+        recalculateWarrantBase();
+        render(false);
         setSyncStatus(mergedCount
             ? `Synced ✓ pulled ${mergedCount} from other device${mergedCount === 1 ? '' : 's'}`
             : `Synced ✓ ${relativeTime(Date.now())}`);
@@ -958,7 +1040,7 @@
     }
 
     function refreshDebugIfOpen() {
-        const p = document.querySelector('#cct-profit-popover');
+        const p = document.querySelector('#cct-settings-popover');
         if (!p || !p.classList.contains('cct-debug-open')) return;
         try {
             const sel = window.getSelection && window.getSelection().toString();
@@ -1290,6 +1372,7 @@
         saveProfitData();
         addToWarrant(record.cash + record.itemValue);
         renderProfitPopover();
+        render(false);
 
         if (items.some((item) => typeof item.unitValue !== 'number')) {
             requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -1319,12 +1402,13 @@
             changed = true;
         }
         if (changed) {
+            const previousItemValue = record.itemValue || 0;
             recomputeRecordTotals(record);
+            adjustWarrantForLegacyItemEnrichment(record, previousItemValue);
+            recalculateWarrantBase();
             saveProfitData();
-            // Adjust warrant for newly priced items
-            const added = record.items.reduce((s, it) => s + (typeof it.unitValue === 'number' ? it.unitValue * it.quantity : 0), 0) - (record.itemValue || 0);
-            if (added > 0) addToWarrant(added);
             renderProfitPopover();
+            render(false);
         }
     }
 
@@ -1389,14 +1473,18 @@
             }
             const newTotal = rec.cash + recItemValue;
             if (rec.itemValue !== recItemValue || rec.total !== newTotal) {
+                const previousItemValue = rec.itemValue || 0;
                 rec.itemValue = recItemValue;
                 rec.total = newTotal;
+                adjustWarrantForLegacyItemEnrichment(rec, previousItemValue);
                 changed = true;
             }
         }
         if (changed) {
+            recalculateWarrantBase();
             saveProfitData();
             renderProfitPopover();
+            render(false);
         }
     }
 
@@ -1700,6 +1788,14 @@
 
         if (isGraphView && rows.length > 1) {
             graphEl.innerHTML = buildAmmoGraphSVG(rows);
+            graphEl.querySelectorAll('[data-ammo-graph-toggle]').forEach(span => {
+                span.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const key = span.dataset.ammoGraphToggle;
+                    ammoGraphVisibility[key] = !ammoGraphVisibility[key];
+                    renderAmmoPopover();
+                });
+            });
         } else if (isGraphView) {
             graphEl.innerHTML = '<div class="cct-profit-empty" style="text-align:center;">Not enough data to graph yet.</div>';
         }
@@ -1717,29 +1813,49 @@
     }
 
     function buildAmmoGraphSVG(rows) {
-        const width = 360, height = 180, padding = { top: 20, right: 10, bottom: 30, left: 40 };
+        const width = 360, height = 180;
+        const padding = { top: 20, right: 24, bottom: 30, left: 18 };
         const specialTypes = ['HP', 'PI', 'IN', 'TR', 'STD'];
-        // Aggregate by short type per row
-        const aggRows = rows.map(r => {
+        // Match the profit graph: sort the actual data chronologically.
+        // Do not reverse based on an assumed input order.
+        const aggRows = [...rows].sort((a, b) => a.key.localeCompare(b.key)).map(r => {
             const by = {};
             for (const [full, qty] of Object.entries(r.ammo || {})) {
-                const s = shortAmmoName(full);
-                by[s] = (by[s] || 0) + qty;
+                const type = shortAmmoName(full);
+                by[type] = (by[type] || 0) + qty;
             }
-            return { key: r.key, by };
+            return { key: r.key, by, total: Number(r.totalRounds) || 0 };
         });
-        const top = specialTypes.filter(t => aggRows.some(r => (r.by[t] || 0) > 0));
-        const maxY = Math.max(1, ...aggRows.map(r => specialTypes.reduce((s, t) => s + (r.by[t] || 0), 0)));
-        const getX = i => padding.left + (i / Math.max(1, aggRows.length-1)) * (width - padding.left - padding.right);
-        const getY = v => height - padding.bottom - (v / maxY) * (height - padding.top - padding.bottom);
-        const colors = ['#ff6b6b','#4ecdc4','#ffe66d','#a8e6cf','#ff8b94'];
+        const presentTypes = specialTypes.filter(type => aggRows.some(row => (row.by[type] || 0) > 0));
+        const visibleValues = [];
+        if (ammoGraphVisibility.TOTAL) visibleValues.push(...aggRows.map(row => row.total));
+        presentTypes.forEach(type => {
+            if (ammoGraphVisibility[type]) visibleValues.push(...aggRows.map(row => row.by[type] || 0));
+        });
+        const maxY = Math.max(1, ...visibleValues);
+        const getX = i => padding.left + (i / Math.max(1, aggRows.length - 1)) * (width - padding.left - padding.right);
+        const getY = value => height - padding.bottom - (value / maxY) * (height - padding.top - padding.bottom);
+        const colors = { TOTAL: '#8b8b8b', PI: '#ff6b6b', IN: '#4ecdc4', STD: '#ffe66d', HP: '#a8e6cf', TR: '#ff8b94' };
         let paths = '';
-        top.forEach((type, idx) => {
-            const d = aggRows.map((r,i) => `${i?'L':'M'}${getX(i)},${getY(r.by[type]||0)}`).join(' ');
-            paths += `<path d="${d}" stroke="${colors[idx%colors.length]}" fill="none" stroke-width="2" class="cct-graph-line"/>`;
+        if (ammoGraphVisibility.TOTAL) {
+            const d = aggRows.map((row, i) => `${i ? 'L' : 'M'}${getX(i)},${getY(row.total)}`).join(' ');
+            paths += `<path d="${d}" stroke="${colors.TOTAL}" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="cct-graph-line"/>`;
+        }
+        presentTypes.forEach(type => {
+            if (!ammoGraphVisibility[type]) return;
+            const d = aggRows.map((row, i) => `${i ? 'L' : 'M'}${getX(i)},${getY(row.by[type] || 0)}`).join(' ');
+            paths += `<path d="${d}" stroke="${colors[type]}" fill="none" stroke-width="2" class="cct-graph-line"/>`;
         });
-        const labels = aggRows.map((r,i) => `<text x="${getX(i)}" y="${height-5}" text-anchor="middle" class="cct-graph-label" font-size="9">${escapeHTML(r.key)}</text>`).join('');
-        return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${paths}${labels}</svg><div class="cct-graph-legend">${top.map((t,i)=>`<span title="${escapeHTML(fullAmmoName(t))}"><span class="dot" style="background:${colors[i%colors.length]}"></span>${escapeHTML(t)}</span>`).join('')}</div>`;
+        const labels = aggRows.map((row, i) => {
+            const anchor = i === 0 ? 'start' : i === aggRows.length - 1 ? 'end' : 'middle';
+            return `<text x="${getX(i)}" y="${height - 5}" text-anchor="${anchor}" class="cct-graph-label" font-size="9">${escapeHTML(row.key)}</text>`;
+        }).join('');
+        const legend = ['TOTAL', ...presentTypes].map(type => {
+            const title = type === 'TOTAL' ? 'Total rounds' : fullAmmoName(type);
+            const off = ammoGraphVisibility[type] ? '' : ' cct-graph-legend-off';
+            return `<span data-ammo-graph-toggle="${type}" class="${off.trim()}" title="${escapeHTML(title)}"><span class="dot" style="background:${colors[type]}"></span>${escapeHTML(type)}</span>`;
+        }).join('');
+        return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-label="Ammo found by type and total rounds per period">${paths}${labels}</svg><div class="cct-graph-legend">${legend}</div>`;
     }
 
     function wireAmmoPopover(el) {
@@ -1821,7 +1937,7 @@
 
         if (outcome.type === 'critical') {
             chain = 0;
-            resetWarrant();
+            resetWarrant('critical-fail');
         } else if (outcome.type === 'fail') {
             chain = Math.floor(chain / 2);
         } else if (outcome.type === 'success') {
@@ -1847,19 +1963,55 @@
         return th.chainHigh;
     }
 
-    function saveWarrantBase() {
-        safeSet(STORAGE_KEY_WARRANT_BASE, String(warrantBase));
+    function readWarrantState() {
+        try { const parsed = JSON.parse(safeGet(STORAGE_KEY_WARRANT_STATE, 'null')); return isValidWarrantState(parsed) ? normalizeWarrantState(parsed) : null; }
+        catch (_) { return null; }
+    }
+    function saveWarrantState() { if (warrantState) safeSet(STORAGE_KEY_WARRANT_STATE, JSON.stringify(warrantState)); }
+    function adjustWarrantForLegacyItemEnrichment(record, previousItemValue) {
+        if (!warrantState || !record) return;
+        const timestamp = Date.parse(record.ts);
+        if (!Number.isFinite(timestamp) || timestamp >= warrantState.resetAt) return;
+        const delta = Math.max(0, (Number(record.itemValue) || 0) - (Number(previousItemValue) || 0));
+        if (delta > 0) {
+            warrantState.baseline += delta;
+            warrantState.updatedAt = Date.now();
+            saveWarrantState();
+        }
     }
 
-    function addToWarrant(amount) {
-        if (!Number.isFinite(amount) || amount <= 0) return;
-        warrantBase += amount;
+    function recalculateWarrantBase() {
+        if (!warrantState) { warrantState = { baseline: warrantBase, resetAt: Date.now(), updatedAt: Date.now(), reset: false }; saveWarrantState(); }
+        const sinceReset = profitRecords.reduce((sum, record) => {
+            const timestamp = Date.parse(record.ts);
+            if (!Number.isFinite(timestamp) || timestamp < warrantState.resetAt) return sum;
+            return sum + Math.max(0, Number(record.cash) || 0) + Math.max(0, Number(record.itemValue) || 0);
+        }, 0);
+        warrantBase = warrantState.baseline + sinceReset;
         saveWarrantBase();
+        return warrantBase;
     }
-
-    function resetWarrant() {
-        warrantBase = 0;
-        saveWarrantBase();
+    function saveWarrantBase() { safeSet(STORAGE_KEY_WARRANT_BASE, String(warrantBase)); }
+    function addToWarrant(amount) { if (Number.isFinite(amount) && amount > 0) recalculateWarrantBase(); }
+    function saveWarrantLog() { safeSet(STORAGE_KEY_WARRANT_LOG, JSON.stringify(warrantLog.slice(0, 50))); }
+    function logWarrantReset(reason) {
+        const entry = {
+            time: Date.now(),
+            estimated: estimatedWarrant(),
+            warrantBase,
+            reason: reason || 'unknown',
+            actual: null
+        };
+        warrantLog.unshift(entry);
+        if (warrantLog.length > 50) warrantLog.length = 50;
+        saveWarrantLog();
+        return entry;
+    }
+    function resetWarrant(reason) {
+        logWarrantReset(reason || 'reset');
+        warrantState = { baseline: 0, resetAt: Math.max(Date.now(), Number(warrantState?.resetAt || 0) + 1), updatedAt: Date.now(), reset: true };
+        saveWarrantState();
+        recalculateWarrantBase();
     }
 
     function estimatedWarrant() {
@@ -2174,7 +2326,7 @@
         } else if (criticalDelta > 0) {
             if (pendingCriticalConfirm && pendingCriticalConfirm.criticalFails === current.criticalFails) {
                 chain = 0;
-                resetWarrant();
+                resetWarrant('critical-counter');
                 criticalConfirmedReset = true;
                 logDiagnostic('critical-counter-reset-confirmed', {
                     context: {
@@ -2301,6 +2453,9 @@
                 font-weight: 600;
                 color: inherit;
                 min-width: 74px;
+                width: 100%;
+                text-align: center;
+                font-variant-numeric: tabular-nums;
             }
             @keyframes cct-flash {
                 0% { opacity: 1; }
@@ -2341,6 +2496,8 @@
                 z-index: 9999;
                 width: 380px;
                 max-width: calc(100vw - 24px);
+                max-height: min(72vh, 620px);
+                overflow-y: auto;
                 box-sizing: border-box;
                 padding: 10px 12px;
                 border-radius: 8px;
@@ -2477,12 +2634,14 @@
             .cct-info-icon.cct-info-open .cct-tooltip {
                 display: block;
             }
-            #cct-log-details {
+            #cct-log-details,
+            #cct-warrant-log {
                 margin-top: 2px;
                 border-top: 1px solid rgba(128,128,128,0.25);
                 padding-top: 8px;
             }
-            #cct-log-details summary {
+            #cct-log-details summary,
+            #cct-warrant-log summary {
                 cursor: pointer;
                 font-size: 11px;
                 font-weight: 600;
@@ -2491,8 +2650,10 @@
                 outline: none;
                 user-select: none;
             }
-            #cct-log-details summary:hover { opacity: 1; }
-            #cct-log-list {
+            #cct-log-details summary:hover,
+            #cct-warrant-log summary:hover { opacity: 1; }
+            #cct-log-list,
+            #cct-warrant-log-list {
                 list-style: none;
                 margin: 8px 0 0;
                 padding: 0;
@@ -2501,9 +2662,9 @@
                 display: flex;
                 flex-direction: column;
                 gap: 5px;
-                white-space: nowrap;
             }
-            #cct-log-list li {
+            #cct-log-list li,
+            #cct-warrant-log-list li {
                 display: flex;
                 align-items: baseline;
                 gap: 6px;
@@ -2743,10 +2904,9 @@
             }
             #cct-ammo-summary small { font-size: 9px; opacity: 0.55; text-transform: uppercase; white-space: nowrap; }
             #cct-ammo-rows { display: grid; gap: 2px; margin-top: 6px; }
-            #cct-ammo-rows { display: grid; gap: 2px; margin-top: 6px; }
             #cct-ammo-rows .cct-profit-row {
                 display: grid;
-                grid-template-columns: 80px 48px repeat(auto-fit, minmax(42px, 1fr));
+                grid-template-columns: minmax(48px, 1.25fr) minmax(34px, 0.8fr) repeat(5, minmax(28px, 1fr));
                 align-items: baseline;
                 gap: 2px 4px;
                 font-size: 10px;
@@ -2766,10 +2926,17 @@
                 flex-wrap: nowrap;
             }
             #cct-ammo-rows .cct-profit-col-date { text-align: left; font-weight: 600; }
-            #cct-ammo-rows .cct-profit-col-val { text-align: right; opacity: 0.85; font-variant-numeric: tabular-nums; white-space: nowrap; }
+            #cct-ammo-rows .cct-profit-col-val { text-align: right; opacity: 0.85; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 0; }
             #cct-ammo-graph { display: none; margin-top: 8px; overflow: hidden; }
             #cct-ammo-graph.cct-open { display: block; }
-            #cct-ammo-graph svg { max-width: 100%; height: auto; }
+            #cct-ammo-graph svg { width: 100%; max-width: 100%; height: auto; display: block; }
+            @media (max-width: 480px) {
+                #cct-ammo-popover { padding: 8px; }
+                #cct-ammo-rows .cct-profit-row { font-size: 9px; gap: 2px 2px; padding: 4px 3px; }
+                #cct-ammo-rows .cct-profit-row-header { font-size: 8px; }
+                #cct-ammo-summary { gap: 5px; }
+                #cct-ammo-summary > div { min-width: 54px; padding: 5px 6px; }
+            }
             #cct-ammo-reset-row {
                 margin-top: 8px;
                 text-align: right;
@@ -2822,13 +2989,12 @@
             }
             #cct-profit-title { font-size: 13px; font-weight: 700; display: flex; align-items: center; gap: 4px; }
             #cct-debug-toggle { padding: 2px 4px; }
-            #cct-profit-popover.cct-debug-open #cct-debug-toggle { opacity: 1 !important; }
-            #cct-profit-popover.cct-debug-open #cct-profit-periods,
-            #cct-profit-popover.cct-debug-open #cct-profit-scroll-area,
-            #cct-profit-popover.cct-debug-open #cct-profit-reset-row,
-            #cct-profit-popover.cct-debug-open #cct-sync-section { display: none; }
+            #cct-settings-actions { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+            #cct-debug-toggle { padding: 2px 4px; }
+            #cct-settings-popover.cct-debug-open #cct-debug-toggle { opacity: 1 !important; }
+            #cct-settings-popover.cct-debug-open > :not(#cct-settings-actions):not(#cct-debug-panel):not(.cct-version-footer) { display: none; }
             #cct-debug-panel { display: none; flex-direction: column; gap: 6px; margin-top: 8px; flex: 1; min-height: 0; }
-            #cct-profit-popover.cct-debug-open #cct-debug-panel { display: flex; }
+            #cct-settings-popover.cct-debug-open #cct-debug-panel { display: flex; }
             #cct-debug-actions { display: flex; gap: 6px; }
             #cct-debug-refresh, #cct-debug-copy, #cct-debug-clear {
                 padding: 4px 9px; font-size: 11px; border-radius: 5px; cursor: pointer;
@@ -2997,11 +3163,22 @@
                     <div id="cct-status" title="">$0</div>
                 </div>
             </div>
-            <button id="cct-theme-toggle" class="cct-icon-btn" type="button" title="Toggle light/dark mode">${isDark ? SUN_ICON : MOON_ICON}</button>
             <button id="cct-ammo-toggle" class="cct-icon-btn" type="button" title="Ammo found in crimes">${CROSSHAIR_ICON}</button>
             <button id="cct-profit-toggle" class="cct-icon-btn" type="button" title="Crime Profit">$</button>
             <button id="cct-gear" class="cct-icon-btn" type="button" title="Settings">${GEAR_ICON}</button>
             <div id="cct-settings-popover">
+                <div id="cct-settings-actions">
+                    <button id="cct-theme-toggle" class="cct-icon-btn" type="button" title="Toggle light/dark mode">${isDark ? SUN_ICON : MOON_ICON}</button>
+                    <button id="cct-debug-toggle" class="cct-icon-btn" type="button" title="Debug nerve tracking">${BUG_ICON} Debug</button>
+                </div>
+                <div id="cct-debug-panel">
+                    <div id="cct-debug-actions">
+                        <button id="cct-debug-refresh" type="button">Refresh</button>
+                        <button id="cct-debug-copy" type="button">Copy report</button>
+                        <button id="cct-debug-clear" type="button">Reset trace</button>
+                    </div>
+                    <pre id="cct-debug-output"></pre>
+                </div>
                 <div class="cct-manual-label-row"><label>Manual correction</label><span class="cct-info-icon" tabindex="0"><span class="cct-info-glyph">ⓘ</span><span class="cct-tooltip">Use this only if the displayed chain is wrong.</span></span></div>
                 <div id="cct-manual-row">
                     <input id="cct-chain-input" type="number" min="0" step="1" value="${chain}">
@@ -3024,6 +3201,10 @@
                     <summary>🛠️ Chain update log</summary>
                     <ul id="cct-log-list"></ul>
                     <button id="cct-log-clear" type="button">Clear log</button>
+                </details>
+                <details id="cct-warrant-log">
+                    <summary>Warrant estimate log</summary>
+                    <ul id="cct-warrant-log-list"></ul>
                 </details>
                 <details id="cct-onedrive-section">
                     <summary>☁ OneDrive backup <span id="cct-onedrive-success-dot" class="cct-sync-on-dot" title="OneDrive upload succeeded within the last 24 hours" style="display:${odRecentSuccess() ? 'inline-block' : 'none'};"></span> <span class="cct-info-icon" tabindex="0"><span class="cct-info-glyph">ⓘ</span><span class="cct-tooltip">Optional. OneDrive backup stores your Crime Profit history in your own Microsoft OneDrive account. Connect only if you want cloud backups.</span></span></summary>
@@ -3055,7 +3236,7 @@
                         <button id="cct-sync-now" type="button">Sync now</button>
                         <span id="cct-sync-status">${escapeHTML(crossSyncLastStatus)}</span>
                     </div>
-                    <span id="cct-sync-hint">Same token on both devices links them. Keep it private — it works like a password. Only Crime Profit history syncs; your chain and settings stay local.</span>
+                    <span id="cct-sync-hint">Same token on both devices links them. Keep it private — it works like a password. Crime Profit records (including ammo), graphs derived from those records, and the estimated warrant sync. Your chain and other settings stay local.</span>
                 </details>
                 <div class="cct-version-footer">Version ${VERSION}</div>
             </div>
@@ -3080,7 +3261,7 @@
                 <div class="cct-version-footer">Version ${VERSION}</div>
             </div>
             <div id="cct-profit-popover" data-period="day" data-view="table">
-                <div id="cct-profit-title">Crime Profit <button id="cct-debug-toggle" class="cct-icon-btn" type="button" title="Debug nerve tracking">${BUG_ICON}</button></div>
+                <div id="cct-profit-title">Crime Profit</div>
                 <div id="cct-profit-periods">
                     <button class="cct-profit-period" data-profit-period="day" type="button">Day</button>
                     <button class="cct-profit-period" data-profit-period="week" type="button">Week</button>
@@ -3092,14 +3273,6 @@
                     <div id="cct-profit-summary"></div>
                     <div id="cct-profit-rows"></div>
                     <div id="cct-profit-graph"></div>
-                </div>
-                <div id="cct-debug-panel">
-                    <div id="cct-debug-actions">
-                        <button id="cct-debug-refresh" type="button">Refresh</button>
-                        <button id="cct-debug-copy" type="button">Copy report</button>
-                        <button id="cct-debug-clear" type="button">Reset trace</button>
-                    </div>
-                    <pre id="cct-debug-output"></pre>
                 </div>
                 <div id="cct-profit-reset-row">
                     <button id="cct-profit-reset" type="button">Reset profit history</button>
@@ -3115,13 +3288,6 @@
             route: location.pathname + location.search,
         });
         console.log(`[CCT v${VERSION}] Widget inserted into Crimes interface.`);
-
-        el.querySelector('#cct-theme-toggle').addEventListener('click', (e) => {
-            e.stopPropagation();
-            isDark = !isDark;
-            saveTheme();
-            applyTheme();
-        });
 
         wireSettings(el);
         wireProfitPopover(el);
@@ -3241,7 +3407,6 @@
         wireViewportClampOnce();
         wireInfoIconOnce();
         odUpdateDot();
-        wireDebugUI(popover);
     }
 
     function wireOneDriveUI(popover) {
@@ -3328,6 +3493,7 @@
             popover.classList.toggle('cct-open');
             if (popover.classList.contains('cct-open')) {
                 renderCorrectionLog();
+                renderWarrantLog();
                 clampPopoverToViewport(popover, el);
             }
         });
@@ -3337,6 +3503,9 @@
         wireInfoIconOnce();
         wireSyncUI(popover);
         wireOneDriveUI(popover);
+        wireDebugUI(popover);
+        const themeToggle = popover.querySelector('#cct-theme-toggle');
+        themeToggle.addEventListener('click', (e) => { e.stopPropagation(); isDark = !isDark; saveTheme(); applyTheme(); });
         odUpdateDot();
 
         el.querySelector('#cct-chain-save').addEventListener('click', () => {
@@ -3347,10 +3516,12 @@
             commitChainAlways('manual', oldChain, null, 'Set manually in Settings');
         });
 
-        el.querySelector('#cct-log-clear').addEventListener('click', () => {
+        el.querySelector('#cct-log-clear')?.addEventListener('click', () => {
             saveCorrectionLog([]);
             renderCorrectionLog();
         });
+
+        renderWarrantLog();
 
         el.querySelector('#cct-log-key-save').addEventListener('click', () => {
             const input = el.querySelector('#cct-log-key-input');
@@ -3381,6 +3552,27 @@
                 hint.textContent = `Sync failed: ${result.error ? result.error.message : 'unknown error'}`;
             }
         });
+    }
+
+    function renderWarrantLog() {
+        const list = document.querySelector('#cct-warrant-log-list');
+        if (!list) return;
+        if (!warrantLog.length) {
+            list.innerHTML = '<li id="cct-log-empty">No warrant resets recorded yet.</li>';
+            return;
+        }
+        list.innerHTML = warrantLog.map((e) => {
+            const when = relativeTime(e.time);
+            const est = (e.estimated || 0).toLocaleString('en-US');
+            const reason = e.reason || 'reset';
+            const actual = e.actual != null
+                ? `<div class="cct-log-reason">actual $${e.actual.toLocaleString('en-US')} (${e.actual >= e.estimated ? '+' : ''}${(e.actual - e.estimated).toLocaleString('en-US')})</div>`
+                : '';
+            return `<li>
+                <span class="cct-log-detail"><strong>$${est}</strong> est <span class="cct-log-reason">${escapeHTML(reason)}</span>${actual}</span>
+                <span class="cct-log-time">${when}</span>
+            </li>`;
+        }).join('');
     }
 
     function render(animate) {
@@ -3545,6 +3737,32 @@
             if (!syncFromNativeBadge()) applyResultCountDeltaFallback({ source: 'sync-loop' });
             render(false);
         }, 100);
+    }
+
+    // Detect bust-fail jail or external arrest on jail/events pages
+    function detectJailFromPage() {
+        const path = location.pathname + location.search;
+        if (!/jail\.php|events\.php/i.test(path)) return;
+        const body = document.body ? document.body.textContent || '' : '';
+        const isJailed = /\byou are in jail\b|\byou have been jailed\b|\bjailed for\b|\bcaptured and jailed\b|\bcaught trying to bust\b|\barrested you\b/i.test(body);
+        if (!isJailed || warrantBase <= 0) return;
+        const last = warrantLog[0];
+        const recentlyReset = last && (Date.now() - last.time) < 60000;
+        if (recentlyReset) return;
+        const reason = /bust/i.test(body) ? 'bust-fail-jail' : 'arrest';
+        resetWarrant(reason);
+        // Try to capture the actual claim from the event text
+        const amountMatch = body.match(/arrested you[^$]{0,80}\$([\d,]+)/i) || body.match(/claimed[^$]{0,40}\$([\d,]+)/i) || body.match(/received[^$]{0,40}\$([\d,]+)/i);
+        if (amountMatch && warrantLog[0]) {
+            const actual = Number(amountMatch[1].replace(/,/g, ''));
+            if (Number.isFinite(actual) && actual > 0) {
+                warrantLog[0].actual = actual;
+                saveWarrantLog();
+            }
+        }
+        console.log(`[CCT v${VERSION}] Jail detected on ${path}; warrant reset and logged.`);
+        render(false);
+        renderWarrantLog();
     }
 
     function startAppRuntime(source) {
@@ -3748,6 +3966,7 @@
         });
         startAppWatcher();
         odSchedule();
+        detectJailFromPage();
         console.log(`[CCT v${VERSION}] Script started; waiting for Crimes interface if it is not mounted yet.`);
     }
 
