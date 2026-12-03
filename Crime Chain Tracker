@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crime Chain Tracker
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      4.21.3
+// @version      4.21.9
 // @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), ammo found in crimes, and estimated arrest warrant (with reset log). Opt-in cross-device sync.
 // @author       cowboyup
 // @match        https://www.torn.com/page.php?sid=crimes*
@@ -23,7 +23,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '4.21.3';
+    const VERSION = '4.21.9';
     const SYNC_WORKER_URL = 'https://cct-sync.selbaer.workers.dev';
     installCrimeAttemptInterceptor();
     const STORAGE_KEY_CHAIN = 'cct_chain_v4';
@@ -397,7 +397,7 @@
 
         const entries = readCorrectionLog();
         if (!entries.length) {
-            list.innerHTML = '<li id="cct-log-empty">No corrections yet — nice and steady 🤠</li>';
+            list.innerHTML = '<li id="cct-correction-log-empty">No corrections yet — nice and steady 🤠</li>';
             return;
         }
 
@@ -725,16 +725,29 @@
             return;
         }
 
-        const existingIds = new Set(profitRecords.map((r) => r.id));
+        const existingById = new Map(profitRecords.map((r) => [r.id, r]));
         let mergedCount = 0;
+        let updatedCount = 0;
         for (const r of incoming) {
-            if (existingIds.has(r.id)) continue;
-            profitRecords.push(r);
-            existingIds.add(r.id);
-            mergedCount++;
+            const existing = existingById.get(r.id);
+            if (!existing) {
+                profitRecords.push(r);
+                existingById.set(r.id, r);
+                mergedCount++;
+                continue;
+            }
+            // Only raise item value if the incoming record is richer; never lower it
+            const incomingValue = Number(r.itemValue) || 0;
+            const existingValue = Number(existing.itemValue) || 0;
+            if (incomingValue > existingValue) {
+                existing.itemValue = incomingValue;
+                existing.total = (Number(existing.cash) || 0) + incomingValue;
+                if (Array.isArray(r.items) && r.items.length) existing.items = r.items;
+                updatedCount++;
+            }
         }
 
-        if (mergedCount > 0) {
+        if (mergedCount > 0 || updatedCount > 0) {
             profitRecords.sort((a, b) => new Date(b.ts) - new Date(a.ts));
             saveProfitData();
             renderProfitPopover();
@@ -1116,8 +1129,8 @@
                                     error: String(err && err.message || err),
                                 });
                             });
-                    } else {
-                        // Also inspect other responses that might contain ammo (e.g. opening a Resupply Box)
+                    } else if (/itemuse|inventory|resupply|box|useItem|item\.php/i.test(url)) {
+                        // Only clone likely Resupply Box / inventory responses
                         response.clone().text()
                             .then((body) => {
                                 if (/"type"\s*:\s*"ammo"|type:\s*['"]ammo['"]|Resupply Box/i.test(body)) {
@@ -1937,7 +1950,7 @@
 
         if (outcome.type === 'critical') {
             chain = 0;
-            resetWarrant('critical-fail');
+            // Warrant resets only on actual jail, not on critical chain fails
         } else if (outcome.type === 'fail') {
             chain = Math.floor(chain / 2);
         } else if (outcome.type === 'success') {
@@ -2326,7 +2339,7 @@
         } else if (criticalDelta > 0) {
             if (pendingCriticalConfirm && pendingCriticalConfirm.criticalFails === current.criticalFails) {
                 chain = 0;
-                resetWarrant('critical-counter');
+                // Warrant resets only on actual jail, not on critical counter
                 criticalConfirmedReset = true;
                 logDiagnostic('critical-counter-reset-confirmed', {
                     context: {
@@ -2671,7 +2684,8 @@
                 font-size: 11px;
                 line-height: 1.4;
             }
-            #cct-log-empty {
+            #cct-correction-log-empty,
+            #cct-warrant-log-empty {
                 opacity: 0.55;
                 font-style: italic;
             }
@@ -3558,7 +3572,7 @@
         const list = document.querySelector('#cct-warrant-log-list');
         if (!list) return;
         if (!warrantLog.length) {
-            list.innerHTML = '<li id="cct-log-empty">No warrant resets recorded yet.</li>';
+            list.innerHTML = '<li id="cct-warrant-log-empty">No warrant resets recorded yet.</li>';
             return;
         }
         list.innerHTML = warrantLog.map((e) => {
@@ -3739,19 +3753,17 @@
         }, 100);
     }
 
-    // Detect bust-fail jail or external arrest on jail/events pages
+    // Detect actual jail only (bust-fail, arrest, crime jail). Normal fails do not reset warrant.
     function detectJailFromPage() {
-        const path = location.pathname + location.search;
-        if (!/jail\.php|events\.php/i.test(path)) return;
         const body = document.body ? document.body.textContent || '' : '';
-        const isJailed = /\byou are in jail\b|\byou have been jailed\b|\bjailed for\b|\bcaptured and jailed\b|\bcaught trying to bust\b|\barrested you\b/i.test(body);
+        const isJailed = /\byou are in jail\b|\byou have been jailed\b|\bjailed for\b|\bcaptured and jailed\b|\bcaught trying to (?:bust|break out)\b|\barrested you\b|\bsent to jail\b|\bthrown in jail\b|\bbreak out\b|\bput in jail\b|\bcaught and put in jail\b/i.test(body)
+            || /jail:\s*\d/i.test(body);
         if (!isJailed || warrantBase <= 0) return;
         const last = warrantLog[0];
         const recentlyReset = last && (Date.now() - last.time) < 60000;
         if (recentlyReset) return;
-        const reason = /bust/i.test(body) ? 'bust-fail-jail' : 'arrest';
+        const reason = /bust|break out/i.test(body) ? 'bust-fail-jail' : 'jail';
         resetWarrant(reason);
-        // Try to capture the actual claim from the event text
         const amountMatch = body.match(/arrested you[^$]{0,80}\$([\d,]+)/i) || body.match(/claimed[^$]{0,40}\$([\d,]+)/i) || body.match(/received[^$]{0,40}\$([\d,]+)/i);
         if (amountMatch && warrantLog[0]) {
             const actual = Number(amountMatch[1].replace(/,/g, ''));
@@ -3760,7 +3772,7 @@
                 saveWarrantLog();
             }
         }
-        console.log(`[CCT v${VERSION}] Jail detected on ${path}; warrant reset and logged.`);
+        console.log(`[CCT v${VERSION}] Jail detected; warrant reset and logged.`);
         render(false);
         renderWarrantLog();
     }
@@ -3967,6 +3979,8 @@
         startAppWatcher();
         odSchedule();
         detectJailFromPage();
+        // Keep checking while the page is open so bust-fail jail is caught even if content loads late
+        setInterval(detectJailFromPage, 3000);
         console.log(`[CCT v${VERSION}] Script started; waiting for Crimes interface if it is not mounted yet.`);
     }
 
