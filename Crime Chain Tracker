@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crime Chain Tracker
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      4.21.9
+// @version      4.22.0
 // @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), ammo found in crimes, and estimated arrest warrant (with reset log). Opt-in cross-device sync.
 // @author       cowboyup
 // @match        https://www.torn.com/page.php?sid=crimes*
@@ -23,7 +23,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '4.21.9';
+    const VERSION = '4.22.0';
     const SYNC_WORKER_URL = 'https://cct-sync.selbaer.workers.dev';
     installCrimeAttemptInterceptor();
     const STORAGE_KEY_CHAIN = 'cct_chain_v4';
@@ -102,6 +102,7 @@
     let syncEnabled = safeGet(STORAGE_KEY_SYNC_ENABLED, '0') === '1';
     let syncToken = safeGet(STORAGE_KEY_SYNC_TOKEN, '');
     let syncPushCursor = Number(safeGet(STORAGE_KEY_SYNC_PUSH_CURSOR, '0')) || 0;
+    const syncPushedState = new Map();
     let crossSyncPushTimer = null;
     let crossSyncPullTimer = null;
     let crossSyncInFlight = false;
@@ -682,7 +683,17 @@
     async function pushProfitRecords() {
         if (!syncEnabled || !syncToken) return;
 
-        const pending = profitRecords            .filter((r) => new Date(r.ts).getTime() > syncPushCursor)
+        const newer = profitRecords.filter((r) => new Date(r.ts).getTime() > syncPushCursor);
+        // Also re-push older records that gained item value or ammo after their original push
+        const enriched = profitRecords.filter((r) => {
+            const ts = new Date(r.ts).getTime();
+            if (!(ts <= syncPushCursor)) return false;
+            const last = syncPushedState.get(r.id);
+            const itemValue = Number(r.itemValue) || 0;
+            const ammoCount = Array.isArray(r.ammo) ? r.ammo.reduce((n, a) => n + (Number(a.quantity) || 0), 0) : 0;
+            return !last || itemValue > last.itemValue || ammoCount > last.ammoCount;
+        });
+        const pending = [...newer, ...enriched]
             .sort((a, b) => new Date(a.ts) - new Date(b.ts))
             .slice(0, SYNC_PUSH_BATCH_MAX);
         if (!pending.length) { await syncWarrantState(); await syncWarrantLog(); return; }
@@ -697,7 +708,13 @@
         if (!result.ok) return;
 
         const newest = Math.max(...pending.map((r) => new Date(r.ts).getTime()));
-        saveSyncPushCursor(newest);
+        if (newest > syncPushCursor) saveSyncPushCursor(newest);
+        for (const r of pending) {
+            syncPushedState.set(r.id, {
+                itemValue: Number(r.itemValue) || 0,
+                ammoCount: Array.isArray(r.ammo) ? r.ammo.reduce((n, a) => n + (Number(a.quantity) || 0), 0) : 0,
+            });
+        }
         await syncWarrantState();
         await syncWarrantLog();
         setSyncStatus(`Synced ✓ ${relativeTime(Date.now())}`);
@@ -739,12 +756,26 @@
             // Only raise item value if the incoming record is richer; never lower it
             const incomingValue = Number(r.itemValue) || 0;
             const existingValue = Number(existing.itemValue) || 0;
+            let changed = false;
             if (incomingValue > existingValue) {
                 existing.itemValue = incomingValue;
                 existing.total = (Number(existing.cash) || 0) + incomingValue;
                 if (Array.isArray(r.items) && r.items.length) existing.items = r.items;
-                updatedCount++;
+                changed = true;
             }
+            // Merge ammo: add missing stacks, never drop existing ones
+            if (Array.isArray(r.ammo) && r.ammo.length) {
+                const current = Array.isArray(existing.ammo) ? existing.ammo.slice() : [];
+                const byKey = new Map(current.map((a) => [String(a.id || a.name), a]));
+                for (const a of r.ammo) {
+                    const key = String(a.id || a.name);
+                    const prev = byKey.get(key);
+                    if (!prev) { current.push(a); byKey.set(key, a); changed = true; }
+                    else if ((Number(a.quantity) || 0) > (Number(prev.quantity) || 0)) { prev.quantity = a.quantity; changed = true; }
+                }
+                existing.ammo = current;
+            }
+            if (changed) updatedCount++;
         }
 
         if (mergedCount > 0 || updatedCount > 0) {
@@ -2038,7 +2069,7 @@
     }
 
     function findCrimesApp() {
-        return document.querySelector('.crimes-app') || document.querySelector('[class*="crimes-app"]') || document.querySelector('main');
+        return document.querySelector('.crimes-app') || document.querySelector('[class*="crimes-app"]') || null;
     }
 
     function findWidgetAnchor(root) {
