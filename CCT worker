@@ -104,14 +104,22 @@ export default {
             if (!records.every(isValidRecord)) return json({ error: 'invalid-record-shape' }, 400);
 
             const existing = await readBlob(env.CCT_SYNC, token);
-            const existingIds = new Set(existing.map((r) => r.id));
-            const merged = existing.slice();
+            const byId = new Map(existing.map((r) => [r.id, r]));
             for (const r of records) {
-                if (!existingIds.has(r.id)) {
-                    merged.push(r);
-                    existingIds.add(r.id);
+                const prev = byId.get(r.id);
+                if (!prev) {
+                    byId.set(r.id, r);
+                    continue;
+                }
+                const incomingValue = Number(r.itemValue) || 0;
+                const prevValue = Number(prev.itemValue) || 0;
+                if (incomingValue > prevValue) {
+                    prev.itemValue = incomingValue;
+                    prev.total = (Number(prev.cash) || 0) + incomingValue;
+                    if (Array.isArray(r.items) && r.items.length) prev.items = r.items;
                 }
             }
+            const merged = [...byId.values()];
             const final = pruneAndCap(merged);
             await writeBlob(env.CCT_SYNC, token, final);
             return json({ ok: true, count: final.length });
