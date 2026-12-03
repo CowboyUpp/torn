@@ -118,6 +118,17 @@ export default {
                     prev.total = (Number(prev.cash) || 0) + incomingValue;
                     if (Array.isArray(r.items) && r.items.length) prev.items = r.items;
                 }
+                if (Array.isArray(r.ammo) && r.ammo.length) {
+                    const current = Array.isArray(prev.ammo) ? prev.ammo.slice() : [];
+                    const byKey = new Map(current.map((a) => [String(a.id || a.name), a]));
+                    for (const a of r.ammo) {
+                        const key = String(a.id || a.name);
+                        const old = byKey.get(key);
+                        if (!old) { current.push(a); byKey.set(key, a); }
+                        else if ((Number(a.quantity) || 0) > (Number(old.quantity) || 0)) old.quantity = a.quantity;
+                    }
+                    prev.ammo = current;
+                }
             }
             const merged = [...byId.values()];
             const final = pruneAndCap(merged);
