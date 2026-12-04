@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crime Chain Tracker
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      4.22.0
+// @version      4.22.2
 // @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), ammo found in crimes, and estimated arrest warrant (with reset log). Opt-in cross-device sync.
 // @author       cowboyup
 // @match        https://www.torn.com/page.php?sid=crimes*
@@ -23,7 +23,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '4.22.0';
+    const VERSION = '4.22.2';
     const SYNC_WORKER_URL = 'https://cct-sync.selbaer.workers.dev';
     installCrimeAttemptInterceptor();
     const STORAGE_KEY_CHAIN = 'cct_chain_v4';
@@ -3787,13 +3787,18 @@
     // Detect actual jail only (bust-fail, arrest, crime jail). Normal fails do not reset warrant.
     function detectJailFromPage() {
         const body = document.body ? document.body.textContent || '' : '';
-        const isJailed = /\byou are in jail\b|\byou have been jailed\b|\bjailed for\b|\bcaptured and jailed\b|\bcaught trying to (?:bust|break out)\b|\barrested you\b|\bsent to jail\b|\bthrown in jail\b|\bbreak out\b|\bput in jail\b|\bcaught and put in jail\b/i.test(body)
+        const textHit = /\byou are in jail\b|\byou have been jailed\b|\bjailed for\b|\bcaptured and jailed\b|\bcaught trying to (?:bust|break out)\b|\barrested you\b|\bsent to jail\b|\bthrown in jail\b|\bbreak out\b|\bput in jail\b|\bcaught and put in jail\b/i.test(body)
             || /jail:\s*\d/i.test(body);
-        if (!isJailed || warrantBase <= 0) return;
+        // Also look for a jail timer in the sidebar (visible on any Torn page while jailed)
+        const jailTimer = document.querySelector('[class*="jail" i][class*="timer" i], [class*="jail" i][class*="bar" i], [data-bar="jail" i], .bar-jail');
+        const timerHit = !!(jailTimer && (jailTimer.textContent || '').trim());
+        if (!textHit && !timerHit) return;
+        if (warrantBase <= 0) return;
         const last = warrantLog[0];
         const recentlyReset = last && (Date.now() - last.time) < 60000;
         if (recentlyReset) return;
-        const reason = /bust|break out/i.test(body) ? 'bust-fail-jail' : 'jail';
+        const reason = /\bcaught trying to (?:bust|break out)\b|\bbreak out\b|\bbust(?:ed|ing)?\b.*\bjail\b/i.test(body) ? 'bust-fail-jail' : 'jail';
+        logDiagnostic('jail-detected', { textHit, timerHit, reason, url: location.href });
         resetWarrant(reason);
         const amountMatch = body.match(/arrested you[^$]{0,80}\$([\d,]+)/i) || body.match(/claimed[^$]{0,40}\$([\d,]+)/i) || body.match(/received[^$]{0,40}\$([\d,]+)/i);
         if (amountMatch && warrantLog[0]) {
