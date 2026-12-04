@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Crime Chain Tracker
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      4.22.2
+// @version      4.22.3
 // @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), ammo found in crimes, and estimated arrest warrant (with reset log). Opt-in cross-device sync.
 // @author       cowboyup
 // @match        https://www.torn.com/page.php?sid=crimes*
@@ -23,7 +23,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '4.22.2';
+    const VERSION = '4.22.3';
     const SYNC_WORKER_URL = 'https://cct-sync.selbaer.workers.dev';
     installCrimeAttemptInterceptor();
     const STORAGE_KEY_CHAIN = 'cct_chain_v4';
