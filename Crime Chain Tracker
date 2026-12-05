@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Crime Chain Tracker
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      4.22.3
-// @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), ammo found in crimes, and estimated arrest warrant (with reset log). Opt-in cross-device sync.
+// @version      4.23.2
+// @description  Tracks your Crime 2.0 chain, local crime-profit statistics (including $/nerve), ammo found in crimes, and estimated arrest warrant (with reset log). Opt-in cross-device sync and cloud backup.
 // @author       cowboyup
 // @match        https://www.torn.com/page.php?sid=crimes*
 // @match        https://www.torn.com/jail.php*
@@ -23,7 +23,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '4.22.3';
+    const VERSION = '4.23.2';
     const SYNC_WORKER_URL = 'https://cct-sync.selbaer.workers.dev';
     installCrimeAttemptInterceptor();
     const STORAGE_KEY_CHAIN = 'cct_chain_v4';
@@ -59,8 +59,8 @@
     const AMMO_SPECIAL_RE = /\b(Hollow Point|Piercing|Tracer|Incendiary)\b/i;
     const AMMO_QTY_RE = /(\d+)\s*x\s+([^,.;]+?(?:Round|Cartridge|ammunition|Shells?|Rounds?))/gi;
 
-    const SYNC_PUSH_INTERVAL_MS = 10 * 60 * 1000;
-    const SYNC_PULL_INTERVAL_MS = 150 * 1000;
+    const SYNC_PUSH_INTERVAL_MS = 60 * 60 * 1000;
+    const SYNC_PULL_INTERVAL_MS = 60 * 60 * 1000;
     const SYNC_PUSH_BATCH_MAX = 300;
     const SYNC_TOKEN_RE = /^[a-zA-Z0-9_-]{16,64}$/;
     const FETCH_TIMEOUT_MS = 15000;
@@ -510,18 +510,8 @@
         } catch (e) { odStatus('Backup failed: ' + e.message); if (opts.automatic) logDiagnostic('onedrive-backup-failed', { message: String(e.message || e).slice(0,250) }); } finally { odBusy = false; }
     }
     function odSchedule() {
-        if (odTimer) clearTimeout(odTimer);
-        odTimer = null;
-        const today = new Date().toISOString().slice(0,10);
-        const backupDue = !!odRefresh && odLastBackup !== today;
-        if (backupDue) odBackup({ automatic: true });
-
-        // Retry failed/missed backups every 15 minutes while connected.
-        // Once today's upload succeeds, return to the next UTC/Torn midnight.
-        const delay = backupDue
-            ? 15 * 60 * 1000
-            : (() => { const n = new Date(); n.setUTCHours(24,0,5,0); return Math.max(1000, n.getTime() - Date.now()); })();
-        odTimer = setTimeout(() => { odTimer = null; odSchedule(); }, delay);
+        const today = new Date().toISOString().slice(0,10); if (odRefresh && odLastBackup !== today) odBackup({ automatic: true });
+        if (!odTimer) { const n = new Date(); n.setUTCHours(24,0,5,0); odTimer = setTimeout(() => { odTimer = null; odSchedule(); }, Math.max(1000, n.getTime() - Date.now())); }
     }
     async function odRestore() {
         if (!window.confirm('Restore from OneDrive latest.json? This replaces local Crime Profit records and item-price cache, and restores the warrant estimate when the backup contains it.')) return;
@@ -1283,6 +1273,17 @@
 
         const outcomes = extractOutcomesFromResponse(data);
         const successOutcomes = outcomes.filter((o) => o && o.result === 'success');
+        // Instant jail detection from the response itself
+        const bodyLower = String(body || '').toLowerCase();
+        if (/sent to jail|you were jailed|caught trying to (?:bust|break out)|going to jail|put in jail/i.test(bodyLower)) {
+            logDiagnostic('jail-from-response', { url: String(requestUrl || '').slice(0, 200) });
+            if (warrantBase > 0) {
+                const reason = /bust|break out/i.test(bodyLower) ? 'bust-fail-jail' : 'jail';
+                resetWarrant(reason);
+                render(false);
+                renderWarrantLog();
+            }
+        }
         // Broader diagnostic for ammo location
         if (successOutcomes.length && /ammo|round|cartridge|9mm|parabel|5\.56/i.test(body)) {
             const db = data && data.DB;
@@ -1901,6 +1902,8 @@
             paths += `<path d="${d}" stroke="${colors[type]}" fill="none" stroke-width="2" class="cct-graph-line"/>`;
         });
         const labels = aggRows.map((row, i) => {
+            const step = Math.ceil(aggRows.length / 8);
+            if (i % step !== 0 && i !== aggRows.length - 1) return '';
             const anchor = i === 0 ? 'start' : i === aggRows.length - 1 ? 'end' : 'middle';
             return `<text x="${getX(i)}" y="${height - 5}" text-anchor="${anchor}" class="cct-graph-label" font-size="9">${escapeHTML(row.key)}</text>`;
         }).join('');
@@ -2083,10 +2086,22 @@
     }
 
     function findWidgetAnchor(root) {
-        return root.querySelector('[class*="heading" i]') ||
-            root.querySelector('[class*="appHeader" i]') ||
-            root.querySelector('h1,h2,h3,h4') ||
-            root;
+        const heading = root.querySelector('[class*="heading" i]') || root.querySelector('h1,h2,h3,h4');
+        if (heading && heading.parentElement) {
+            return { parent: heading.parentElement, before: heading.nextSibling, fontSource: heading };
+        }
+        const header = root.querySelector('[class*="appHeader" i]');
+        if (header) return { parent: header, before: null, fontSource: header };
+        return { parent: root, before: null, fontSource: root };
+    }
+
+    function ensureWidgetPosition() {
+        const root = document.querySelector('#cct-root');
+        const heading = document.querySelector('.crimes-app-header [class*="heading" i], .crimes-app-header h4, [class*="appHeader"] [class*="heading" i], [class*="appHeader"] h4');
+        if (!root || !heading || !heading.parentElement) return;
+        if (heading.nextElementSibling !== root) {
+            heading.parentElement.insertBefore(root, heading.nextSibling);
+        }
     }
 
     function isExcludedNativeBadgeContext(el) {
@@ -2441,7 +2456,7 @@
                 display: inline-flex;
                 align-items: center;
                 gap: 6px;
-                margin-left: 12px;
+                margin-left: 6px;
                 vertical-align: middle;
                 font-family: inherit;
                 position: relative;
@@ -2689,13 +2704,18 @@
                 display: block;
             }
             #cct-log-details,
-            #cct-warrant-log {
-                margin-top: 2px;
+            #cct-warrant-log,
+            #cct-onedrive-section,
+            #cct-sync-section {
+                margin-top: 0;
                 border-top: 1px solid rgba(128,128,128,0.25);
-                padding-top: 8px;
+                padding-top: 4px;
+                padding-bottom: 4px;
             }
             #cct-log-details summary,
-            #cct-warrant-log summary {
+            #cct-warrant-log summary,
+            #cct-onedrive-section summary,
+            #cct-sync-section summary {
                 cursor: pointer;
                 font-size: 11px;
                 font-weight: 600;
@@ -2703,6 +2723,11 @@
                 opacity: 0.75;
                 outline: none;
                 user-select: none;
+                display: flex;
+                align-items: center;
+                min-height: 18px;
+                line-height: 18px;
+                padding: 2px 0;
             }
             #cct-log-details summary:hover,
             #cct-warrant-log summary:hover { opacity: 1; }
@@ -2776,9 +2801,9 @@
             #cct-profit-reset:hover { opacity: 1; background: rgba(255,60,60,0.12); }
             #cct-profit-reset:disabled { opacity: 0.25; cursor: default; background: transparent; }
             #cct-onedrive-section {
-                margin-top: 10px;
-                padding-top: 8px;
-                border-top: 1px solid rgba(128,128,128,0.18);
+                margin-top: 0;
+                padding-top: 4px;
+                border-top: 1px solid rgba(128,128,128,0.25);
             }
             #cct-onedrive-section summary {
                 cursor: pointer;
@@ -2833,9 +2858,9 @@
                 outline-offset: 3px;
             }
             #cct-sync-section {
-                margin-top: 10px;
-                padding-top: 8px;
-                border-top: 1px solid rgba(128,128,128,0.18);
+                margin-top: 0;
+                padding-top: 4px;
+                border-top: 1px solid rgba(128,128,128,0.25);
             }
             #cct-sync-section summary {
                 cursor: pointer;
@@ -2925,7 +2950,7 @@
                 top: calc(100% + 6px);
                 right: 0;
                 z-index: 9999;
-                width: 460px;
+                width: 400px;
                 max-width: calc(100vw - 16px);
                 box-sizing: border-box;
                 max-height: min(68vh, 620px);
@@ -2947,12 +2972,13 @@
             #cct-ammo-scroll-area.cct-hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
             #cct-ammo-title { font-size: 13px; font-weight: 700; }
             #cct-ammo-periods { display: flex; gap: 4px; margin: 6px 0; align-items: center; }
-            #cct-ammo-summary { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+            #cct-ammo-summary { display: flex; gap: 4px; margin-bottom: 4px; }
             #cct-ammo-summary > div {
                 display: flex;
                 flex-direction: column;
-                min-width: 72px;
-                padding: 6px 8px;
+                flex: 1;
+                min-width: 0;
+                padding: 4px 6px;
                 border-radius: 6px;
                 background: rgba(128,128,128,0.08);
                 border: 1px solid rgba(128,128,128,0.18);
@@ -2964,7 +2990,8 @@
                 grid-template-columns: minmax(48px, 1.25fr) minmax(34px, 0.8fr) repeat(5, minmax(28px, 1fr));
                 align-items: baseline;
                 gap: 2px 4px;
-                font-size: 10px;
+                font-size: 11px;
+                font-weight: 700;
                 padding: 4px 5px;
                 border-radius: 5px;
             }
@@ -3103,7 +3130,8 @@
                 grid-template-columns: 1fr 1fr 1fr 0.8fr 0.8fr;
                 align-items: baseline;
                 gap: 4px 10px;
-                font-size: 10px;
+                font-size: 11px;
+                font-weight: 700;
                 padding: 4px 5px;
                 border-radius: 5px;
             }
@@ -3258,7 +3286,7 @@
                     <button id="cct-log-clear" type="button">Clear log</button>
                 </details>
                 <details id="cct-warrant-log">
-                    <summary>Warrant estimate log</summary>
+                    <summary>⚖️ Warrant estimate log</summary>
                     <ul id="cct-warrant-log-list"></ul>
                 </details>
                 <details id="cct-onedrive-section">
@@ -3272,10 +3300,10 @@
                         <input id="cct-onedrive-file" type="file" accept="application/json,.json" style="display:none">
                     </div>
                     <div id="cct-onedrive-status" style="font-size:10px;opacity:.75;line-height:1.4;">${odRefresh ? (odLastBackup ? 'Last backup: ' + escapeHTML(odLastBackup) + ' (TCT/UTC)' : 'Connected · backup pending') : 'Not connected. Daily backup at midnight TCT; missed midnight is caught up on next Torn session.'}</div>
-                    <span style="display:block;margin-top:5px;font-size:10px;opacity:.55;line-height:1.4;">Backs up complete profit records and item-price cache to “Crime Profit Monitor” in your OneDrive. Keeps latest.json and one dated snapshot per day. Cloudflare sync remains separate.</span>
+                    <span style="display:block;margin-top:5px;font-size:10px;opacity:.55;line-height:1.4;">Backs up complete profit records and item-price cache to “Crime Profit Monitor” in your OneDrive. Keeps latest.json and one dated snapshot per day. Cloudflare sync remains separate. OneDrive is the built-in default. Google Drive or Dropbox can be added on request. JSON export/import is always available as a manual backup.</span>
                 </details>
                 <details id="cct-sync-section">
-                    <summary>🔗 Cross-device sync${syncEnabled ? ' <span class="cct-sync-on-dot" title="Sync is on"></span>' : ''} <span class="cct-info-icon" tabindex="0"><span class="cct-info-glyph">ⓘ</span><span class="cct-tooltip">Optional. Syncs only your Crime Profit history between your own devices via a token only you have. Off by default.</span></span></summary>
+                    <summary>🔗 Cross-device sync${syncEnabled ? ' <span class="cct-sync-on-dot" title="Sync is on"></span>' : ''} <span class="cct-info-icon" tabindex="0"><span class="cct-info-glyph">ⓘ</span><span class="cct-tooltip">Optional ~ Off by default. Automatically syncs only your Crime Profit history between your own devices once every hour via a private token that only you hold.</span></span></summary>
                     <div id="cct-sync-toggle-row">
                         <label class="cct-sync-toggle-label">
                             <input id="cct-sync-toggle" type="checkbox" ${syncEnabled ? 'checked' : ''}>
@@ -3336,10 +3364,24 @@
             </div>
         `;
 
-        anchor.appendChild(el);
+        anchor.parent.insertBefore(el, anchor.before);
+        ensureWidgetPosition();
+        setInterval(ensureWidgetPosition, 500);
+        if (anchor.fontSource) {
+            try {
+                const cs = getComputedStyle(anchor.fontSource);
+                if (cs && cs.fontFamily) el.style.fontFamily = cs.fontFamily;
+            } catch (_) {}
+        }
+        if (!document.querySelector('#cct-header-align')) {
+            const s = document.createElement('style');
+            s.id = 'cct-header-align';
+            s.textContent = '.crimes-app-header, [class*="appHeader"] { display: flex !important; align-items: center !important; gap: 0 !important; } .crimes-app-header h4, [class*="appHeader"] h4 { margin: 0 4px 0 0 !important; } #cct-root { margin-left: 0 !important; } #cct-root + * { margin-left: auto !important; }';
+            document.head.appendChild(s);
+        }
         widgetRecoveryLogged = false;
         logDiagnostic('widget-inserted', {
-            anchor: anchor.id || (typeof anchor.className === 'string' ? anchor.className : anchor.tagName),
+            anchor: anchor.parent.className || anchor.parent.tagName,
             route: location.pathname + location.search,
         });
         console.log(`[CCT v${VERSION}] Widget inserted into Crimes interface.`);
