@@ -1,0 +1,20 @@
+
+name = "cct-sync"
+main = "worker.js"
+compatibility_date = "2026-12-05"
+
+# Keep the existing KV namespace temporarily for one-time import
+# of the old records, warrant state and warrant log.
+# Replace the placeholder with your existing namespace ID.
+
+[[kv_namespaces]]
+binding = "CCT_SYNC"
+id = "REPLACE_WITH_EXISTING_CCT_SYNC_KV_NAMESPACE_ID"
+
+[[durable_objects.bindings]]
+name = "CCT_STORE"
+class_name = "CCTAccountStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CCTAccountStore"]
