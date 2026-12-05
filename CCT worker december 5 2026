@@ -1,0 +1,549 @@
+// Crime Chain Tracker — cross-device Crime Profit sync backend
+// December 05 2026
+
+import { DurableObject } from "cloudflare:workers";
+
+const TOKEN_RE = /^[a-zA-Z0-9_-]{16,64}$/;
+const MAX_PUSH_BATCH = 500;
+const MAX_RECORDS_PER_TOKEN = 20000;
+const MAX_RECORD_AGE_DAYS = 400;
+const MAX_WARRANT_LOG = 50;
+
+function cors(response) {
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", "*");
+  headers.set("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+  headers.set("Access-Control-Allow-Headers", "Content-Type");
+  return new Response(response.body, { status: response.status, headers });
+}
+
+function json(data, status = 200) {
+  return cors(new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  }));
+}
+
+function validToken(token) {
+  return typeof token === "string" && TOKEN_RE.test(token);
+}
+
+function validRecord(r) {
+  return r && typeof r === "object"
+    && typeof r.id === "string" && r.id.length > 0 && r.id.length <= 120
+    && typeof r.ts === "string" && Number.isFinite(Date.parse(r.ts))
+    && typeof r.cash === "number" && Number.isFinite(r.cash)
+    && typeof r.itemValue === "number" && Number.isFinite(r.itemValue)
+    && typeof r.total === "number" && Number.isFinite(r.total)
+    && Array.isArray(r.items) && r.items.length <= 50
+    && (r.nerve == null || (typeof r.nerve === "number" && Number.isFinite(r.nerve)))
+    && (r.ammo == null || (Array.isArray(r.ammo) && r.ammo.length <= 50));
+}
+
+function validWarrantLogEntry(e) {
+  return e && typeof e === "object"
+    && typeof e.time === "number" && Number.isFinite(e.time) && e.time > 0
+    && typeof e.estimated === "number" && Number.isFinite(e.estimated) && e.estimated >= 0
+    && typeof e.warrantBase === "number" && Number.isFinite(e.warrantBase) && e.warrantBase >= 0
+    && typeof e.reason === "string" && e.reason.length > 0 && e.reason.length <= 40
+    && (e.actual == null || (typeof e.actual === "number" && Number.isFinite(e.actual) && e.actual >= 0));
+}
+
+function mergeRecord(previous, incoming) {
+  const merged = { ...previous };
+
+  if ((Number(incoming.itemValue) || 0) > (Number(previous.itemValue) || 0)) {
+    merged.itemValue = incoming.itemValue;
+    merged.total = (Number(merged.cash) || 0) + incoming.itemValue;
+    if (Array.isArray(incoming.items) && incoming.items.length) {
+      merged.items = incoming.items;
+    }
+  }
+
+  if (Array.isArray(incoming.ammo) && incoming.ammo.length) {
+    const ammo = Array.isArray(merged.ammo)
+      ? merged.ammo.map(a => ({ ...a }))
+      : [];
+
+    const byKey = new Map(ammo.map(a => [String(a.id || a.name), a]));
+
+    for (const item of incoming.ammo) {
+      const key = String(item.id || item.name);
+      const old = byKey.get(key);
+
+      if (!old) {
+        ammo.push(item);
+        byKey.set(key, item);
+      } else if ((Number(item.quantity) || 0) > (Number(old.quantity) || 0)) {
+        old.quantity = item.quantity;
+      }
+    }
+
+    merged.ammo = ammo;
+  }
+
+  return merged;
+}
+
+function mergeWarrantLogs(existing, incoming) {
+  const byTime = new Map();
+
+  for (const entry of [...existing, ...incoming]) {
+    if (!validWarrantLogEntry(entry)) continue;
+
+    const old = byTime.get(entry.time);
+
+    if (!old || (entry.actual != null && old.actual == null)) {
+      byTime.set(entry.time, entry);
+    }
+  }
+
+  return [...byTime.values()]
+    .sort((a, b) => b.time - a.time)
+    .slice(0, MAX_WARRANT_LOG);
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+
+    if (request.method === "OPTIONS") {
+      return cors(new Response(null, { status: 204 }));
+    }
+
+    let token = url.searchParams.get("token");
+
+    if (request.method === "POST") {
+      try {
+        const body = await request.clone().json();
+        token ||= body?.token;
+      } catch (_) {}
+    }
+
+    if (!validToken(token)) {
+      return json({ error: "invalid-token" }, 400);
+    }
+
+    if (!env.CCT_STORE) {
+      return json({ error: "durable-object-binding-missing" }, 503);
+    }
+
+    const id = env.CCT_STORE.idFromName(token);
+    const stub = env.CCT_STORE.get(id);
+
+    // One-time import of the previous KV-backed data.
+    // The old KV binding is retained for this migration.
+    if (env.CCT_SYNC) {
+      const status = await stub.fetch(
+        "https://cct-internal/internal/import-status"
+      );
+
+      const state = await status.json();
+
+      if (!state.imported) {
+        const [recordsRaw, warrantRaw, logRaw] = await Promise.all([
+          env.CCT_SYNC.get(`records:${token}`),
+          env.CCT_SYNC.get(`warrant:${token}`),
+          env.CCT_SYNC.get(`warrantlog:${token}`),
+        ]);
+
+        let records = [];
+        let warrant = null;
+        let log = [];
+
+        try {
+          records = JSON.parse(recordsRaw || "[]");
+        } catch (_) {}
+
+        try {
+          warrant = warrantRaw ? JSON.parse(warrantRaw) : null;
+        } catch (_) {}
+
+        try {
+          log = JSON.parse(logRaw || "[]");
+        } catch (_) {}
+
+        const imported = await stub.fetch(
+          "https://cct-internal/internal/import",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              records: Array.isArray(records)
+                ? records.filter(validRecord)
+                : [],
+              warrant,
+              log: Array.isArray(log)
+                ? log.filter(validWarrantLogEntry)
+                : [],
+            }),
+          }
+        );
+
+        if (!imported.ok) {
+          return json({ error: "legacy-import-failed" }, 503);
+        }
+      }
+    }
+
+    return stub.fetch(request);
+  },
+};
+
+export class CCTAccountStore extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+
+    this.sql = ctx.storage.sql;
+
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS records (
+        id TEXT PRIMARY KEY,
+        ts_ms INTEGER NOT NULL,
+        payload TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS records_ts_idx
+      ON records(ts_ms DESC);
+
+      CREATE TABLE IF NOT EXISTS account_state (
+        key TEXT PRIMARY KEY,
+        payload TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS warrant_log (
+        time INTEGER PRIMARY KEY,
+        payload TEXT NOT NULL
+      );
+    `);
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+
+    if (path === "/internal/import-status" && request.method === "GET") {
+      const row = this.sql.exec(
+        "SELECT payload FROM account_state WHERE key = 'legacy_imported'"
+      ).toArray()[0];
+
+      return json({ imported: row?.payload === "true" });
+    }
+
+    if (path === "/internal/import" && request.method === "POST") {
+      let body;
+
+      try {
+        body = await request.json();
+      } catch (_) {
+        return json({ error: "invalid-json" }, 400);
+      }
+
+      const records = Array.isArray(body.records)
+        ? body.records.filter(validRecord)
+        : [];
+
+      for (const record of records) {
+        this.putRecord(record);
+      }
+
+      if (body.warrant && typeof body.warrant === "object") {
+        this.sql.exec(
+          `INSERT INTO account_state(key,payload)
+           VALUES('warrant',?)
+           ON CONFLICT(key) DO NOTHING`,
+          JSON.stringify(body.warrant)
+        );
+      }
+
+      if (Array.isArray(body.log)) {
+        this.putWarrantLog(body.log.filter(validWarrantLogEntry));
+      }
+
+      this.sql.exec(
+        `INSERT INTO account_state(key,payload)
+         VALUES('legacy_imported','true')
+         ON CONFLICT(key) DO UPDATE SET payload='true'`
+      );
+
+      this.pruneRecords();
+
+      return json({
+        ok: true,
+        importedRecords: records.length
+      });
+    }
+
+    if (path === "/records" && request.method === "POST") {
+      let body;
+
+      try {
+        body = await request.json();
+      } catch (_) {
+        return json({ error: "invalid-json" }, 400);
+      }
+
+      const records = body?.records;
+
+      if (!Array.isArray(records) || records.length === 0) {
+        return json({ error: "no-records" }, 400);
+      }
+
+      if (records.length > MAX_PUSH_BATCH) {
+        return json({ error: "batch-too-large" }, 400);
+      }
+
+      if (!records.every(validRecord)) {
+        return json({ error: "invalid-record-shape" }, 400);
+      }
+
+      // Each request is handled by one Durable Object.
+      // This synchronous SQL section cannot interleave with another
+      // request for the same account.
+      for (const record of records) {
+        const oldRow = this.sql.exec(
+          "SELECT payload FROM records WHERE id = ?",
+          record.id
+        ).toArray()[0];
+
+        const merged = oldRow
+          ? mergeRecord(JSON.parse(oldRow.payload), record)
+          : record;
+
+        this.putRecord(merged);
+      }
+
+      this.pruneRecords();
+
+      const count = this.sql.exec(
+        "SELECT COUNT(*) AS n FROM records"
+      ).one().n;
+
+      return json({ ok: true, count });
+    }
+
+    if (path === "/records" && request.method === "GET") {
+      const since = Number(url.searchParams.get("since") || 0);
+
+      const rows = since
+        ? this.sql.exec(
+            "SELECT payload FROM records WHERE ts_ms > ? ORDER BY ts_ms ASC",
+            since
+          ).toArray()
+        : this.sql.exec(
+            "SELECT payload FROM records ORDER BY ts_ms ASC"
+          ).toArray();
+
+      return json({
+        ok: true,
+        records: rows.map(row => JSON.parse(row.payload))
+      });
+    }
+
+    if (path === "/warrant" && request.method === "GET") {
+      const row = this.sql.exec(
+        "SELECT payload FROM account_state WHERE key = 'warrant'"
+      ).toArray()[0];
+
+      let state = null;
+
+      try {
+        state = row ? JSON.parse(row.payload) : null;
+      } catch (_) {}
+
+      return json({ ok: true, state });
+    }
+
+    if (path === "/warrant" && request.method === "POST") {
+      let body;
+
+      try {
+        body = await request.json();
+      } catch (_) {
+        return json({ error: "invalid-json" }, 400);
+      }
+
+      const state = body?.state;
+
+      if (!state || typeof state !== "object"
+        || typeof state.baseline !== "number"
+        || !Number.isFinite(state.baseline)
+        || state.baseline < 0
+        || typeof state.resetAt !== "number"
+        || !Number.isFinite(state.resetAt)
+        || state.resetAt <= 0
+        || typeof state.updatedAt !== "number"
+        || !Number.isFinite(state.updatedAt)
+        || state.updatedAt <= 0
+        || typeof state.reset !== "boolean") {
+        return json({ error: "invalid-warrant-state" }, 400);
+      }
+
+      const row = this.sql.exec(
+        "SELECT payload FROM account_state WHERE key = 'warrant'"
+      ).toArray()[0];
+
+      let existing = null;
+
+      try {
+        existing = row ? JSON.parse(row.payload) : null;
+      } catch (_) {}
+
+      let chosen;
+
+      if (!existing) {
+        chosen = state;
+      } else if (
+        state.reset === true &&
+        state.resetAt > existing.resetAt
+      ) {
+        chosen = state;
+      } else if (
+        state.resetAt === existing.resetAt &&
+        state.baseline > existing.baseline
+      ) {
+        chosen = {
+          ...existing,
+          baseline: state.baseline,
+          updatedAt: Math.max(
+            existing.updatedAt || 0,
+            state.updatedAt
+          )
+        };
+      } else {
+        chosen = existing;
+      }
+
+      this.sql.exec(
+        `INSERT INTO account_state(key,payload)
+         VALUES('warrant',?)
+         ON CONFLICT(key) DO UPDATE SET payload=excluded.payload`,
+        JSON.stringify(chosen)
+      );
+
+      return json({ ok: true, state: chosen });
+    }
+
+    if (path === "/warrant-log" && request.method === "GET") {
+      const rows = this.sql.exec(
+        "SELECT payload FROM warrant_log ORDER BY time DESC LIMIT ?",
+        MAX_WARRANT_LOG
+      ).toArray();
+
+      return json({
+        ok: true,
+        log: rows.map(row => JSON.parse(row.payload))
+      });
+    }
+
+    if (path === "/warrant-log" && request.method === "POST") {
+      let body;
+
+      try {
+        body = await request.json();
+      } catch (_) {
+        return json({ error: "invalid-json" }, 400);
+      }
+
+      const log = body?.log;
+
+      if (!Array.isArray(log)) {
+        return json({ error: "invalid-log" }, 400);
+      }
+
+      if (log.length > MAX_WARRANT_LOG) {
+        return json({ error: "log-too-large" }, 400);
+      }
+
+      if (!log.every(validWarrantLogEntry)) {
+        return json({ error: "invalid-log-entry" }, 400);
+      }
+
+      this.putWarrantLog(log);
+
+      const rows = this.sql.exec(
+        "SELECT payload FROM warrant_log ORDER BY time DESC LIMIT ?",
+        MAX_WARRANT_LOG
+      ).toArray();
+
+      return json({
+        ok: true,
+        log: rows.map(row => JSON.parse(row.payload))
+      });
+    }
+
+    return json({ error: "not-found" }, 404);
+  }
+
+  putRecord(record) {
+    const ts = Date.parse(record.ts);
+
+    this.sql.exec(
+      `INSERT INTO records(id,ts_ms,payload)
+       VALUES(?,?,?)
+       ON CONFLICT(id) DO UPDATE SET
+         ts_ms=excluded.ts_ms,
+         payload=excluded.payload`,
+      record.id,
+      ts,
+      JSON.stringify(record)
+    );
+  }
+
+  pruneRecords() {
+    const cutoff = Date.now() - MAX_RECORD_AGE_DAYS * 86400000;
+
+    this.sql.exec(
+      "DELETE FROM records WHERE ts_ms < ?",
+      cutoff
+    );
+
+    this.sql.exec(
+      `DELETE FROM records
+       WHERE id IN (
+         SELECT id FROM records
+         ORDER BY ts_ms DESC
+         LIMIT -1 OFFSET ?
+       )`,
+      MAX_RECORDS_PER_TOKEN
+    );
+  }
+
+  putWarrantLog(entries) {
+    for (const entry of entries) {
+      const oldRow = this.sql.exec(
+        "SELECT payload FROM warrant_log WHERE time = ?",
+        entry.time
+      ).toArray()[0];
+
+      let chosen = entry;
+
+      if (oldRow) {
+        const old = JSON.parse(oldRow.payload);
+
+        if (!(entry.actual != null && old.actual == null)) {
+          chosen = old;
+        }
+      }
+
+      this.sql.exec(
+        `INSERT INTO warrant_log(time,payload)
+         VALUES(?,?)
+         ON CONFLICT(time) DO UPDATE SET
+           payload=excluded.payload`,
+        chosen.time,
+        JSON.stringify(chosen)
+      );
+    }
+
+    this.sql.exec(
+      `DELETE FROM warrant_log
+       WHERE time NOT IN (
+         SELECT time FROM warrant_log
+         ORDER BY time DESC
+         LIMIT ?
+       )`,
+      MAX_WARRANT_LOG
+    );
+  }
+}
