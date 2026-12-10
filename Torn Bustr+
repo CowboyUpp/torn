@@ -1,8 +1,9 @@
 // ==UserScript==
 // @name         Bustr+
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      1.5.17
-// @description  Safer Torn jail-busting helper. Bust estimate, total people busted, hardness + estimated success %, in-place jail refresh, filtering, sorting, confirm skip. Script Hub + standalone sidebar. PDA compatible.
+// @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
+// @version      1.5.28
+// @description  Safer Torn jail-busting helper. Bust estimate, total people busted, hardness + estimated success %, in-place jail refresh, filtering, sorting, confirm skip. Script Hub + standalone sidebar. PDA compatible. Panel follows Torn light/dark.
 // @author       cowboyup
 // @license      MIT
 // @match        https://www.torn.com/*
@@ -22,7 +23,7 @@
   'use strict';
 
   const SCRIPT = 'Bustr+';
-  const VERSION = '1.5.17';
+  const VERSION = '1.5.28';
   const STORAGE_PREFIX = 'bustrPlusSafe.';
   // Single custom key: Log (available estimate) + Personal Stats (total peoplebusted)
   const API_KEY_PERMISSION = 'User / Log + Personal Stats';
@@ -53,12 +54,9 @@
     educationBustSkill: false,
     otherBustSkillBonus: 0,
     skipBustConfirm: true,
-    theme: 'dark',
+    theme: 'auto', // 'auto' follows Torn, or 'dark'/'light' override
     redLimit: 0,
-    greenLimit: 3,
-    manualTotalBusts: '', // Manual fallback
-    bailEducationDiscount: false,
-    bailLawFirmDiscount: false
+    greenLimit: 3
   };
 
   let state = {
@@ -154,9 +152,6 @@
   // TOTAL BUSTS VIA GM (With Manual Fallback)
   // =========================================================================
   function getCachedTotalBusts() {
-    if (state.settings.manualTotalBusts) {
-      return parseInt(state.settings.manualTotalBusts.replace(/,/g, ''), 10) || null;
-    }
     const raw = store.get('totalBusts', null);
     if (!raw || typeof raw !== 'object' || raw.count === null || !raw.ts) return null;
     if (Date.now() - raw.ts < CACHE_TTL_TOTAL) {
@@ -248,11 +243,6 @@
   }
 
   async function refreshTotalBusts(force) {
-    if (state.settings.manualTotalBusts) {
-      const n = parseInt(String(state.settings.manualTotalBusts).replace(/,/g, ''), 10);
-      state.totalBusts = Number.isFinite(n) ? n : null;
-      return state.totalBusts;
-    }
     if (!force) {
       const cached = getCachedTotalBusts();
       if (cached != null) {
@@ -275,6 +265,7 @@
   }
 
   function getStatusText() {
+    if (state.keyCheckMsg) return state.keyCheckMsg;
     if (!state.apiKey) {
       return 'No API key — generate one custom key (Log + Personal Stats)';
     }
@@ -311,7 +302,8 @@
         prefs: {
           fields: [
             { key: 'apiKey', type: 'password', label: 'Custom API key (one key)', default: '', placeholder: '16 character Torn custom key', hint: 'One key only: User → Log and User → Personal Stats. Use Generate key.' },
-            { key: 'generateKey', type: 'button', label: 'Generate custom key', hint: 'Opens Torn API key page pre-filled for log + personalstats', onClick: () => openUrl(API_KEY_URL) },
+            { key: 'generateKey', type: 'button', label: 'Generate', hint: 'Opens Torn API key page pre-filled for log + personalstats', onClick: () => openUrl(API_KEY_URL) },
+            { key: 'checkKey', type: 'button', label: 'Check', hint: 'Verifies the current key has User → Log and User → Personal Stats', onClick: () => checkApiKey() },
             { key: 'enabled', type: 'toggle', label: 'Active', default: true, hint: 'Turn Bustr+ on or off' },
             { key: 'skipBustConfirm', type: 'toggle', label: 'Skip bust confirm', default: true, hint: 'Automatically confirm bust actions' },
             { key: 'hideHardTargets', type: 'toggle', label: 'Hide hard targets', default: true, hint: 'Completely hide targets above the hardness ceiling' },
@@ -329,9 +321,20 @@
             { key: 'decayWindowHours', type: 'number', label: 'Decay window (hrs)', default: 72, min: 1, hint: 'How far back to look when estimating bust fatigue.' },
             { key: 'greenLimit', type: 'number', label: 'Green at busts', default: 3, min: 0, hint: 'When the jail menu counter turns green.' },
             { key: 'redLimit', type: 'number', label: 'Red at busts', default: 0, min: 0, hint: 'When the jail menu counter turns red.' },
-            { key: 'manualTotalBusts', type: 'text', label: 'Total Busts (Manual)', default: '', placeholder: 'e.g., 8857', hint: 'Optional: If background fetching fails, enter your total busts here and it will be used permanently.' },
             { key: 'bailEducationDiscount', type: 'toggle', label: 'Bail: Education discount', default: false, hint: 'Apply the maximum 57.25% education reduction to the displayed bail estimate.' },
             { key: 'bailLawFirmDiscount', type: 'toggle', label: 'Bail: Law Firm 1-star discount', default: false, hint: 'Apply the Law Firm 1-star company 50% reduction to the displayed bail estimate.' },
+            { key: 'theme', type: 'select', label: 'Theme', default: 'auto', options: [
+              { value: 'auto', label: 'Follow Torn' },
+              { value: 'dark', label: 'Dark' },
+              { value: 'light', label: 'Light' }
+            ], hint: 'Auto follows Torn’s light/dark mode. Override if you prefer a fixed panel style.' },
+          ],
+          sections: [
+            { keys: ['apiKey', 'checkKey', 'generateKey'], cols: 3 },
+            { keys: ['hardnessLimit', 'customPenaltyThreshold', 'refreshSeconds', 'decayDivisorHours', 'decayWindowHours'], cols: 5 },
+            { keys: ['greenLimit', 'redLimit', 'playerLevel', 'otherBustSkillBonus', 'theme'], cols: 5 },
+            { keys: ['enabled', 'showHardness', 'hideHardTargets', 'sortByHardness', 'showSuccessChance'], cols: 5 },
+            { keys: ['factionBustSkill', 'educationBustSkill', 'skipBustConfirm', 'bailEducationDiscount', 'bailLawFirmDiscount'], cols: 5 },
           ],
           values: {
             enabled: state.settings.enabled,
@@ -352,9 +355,9 @@
             greenLimit: state.settings.greenLimit,
             redLimit: state.settings.redLimit,
             apiKey: state.apiKey || '',
-            manualTotalBusts: state.settings.manualTotalBusts || '',
             bailEducationDiscount: !!state.settings.bailEducationDiscount,
             bailLawFirmDiscount: !!state.settings.bailLawFirmDiscount,
+            theme: state.settings.theme || 'auto',
           },
           onSave: (values) => {
             const wasEnabled = state.settings.enabled;
@@ -377,9 +380,9 @@
             state.settings.decayWindowHours = Math.max(1, Number(values.decayWindowHours) || 72);
             state.settings.greenLimit = Math.max(0, Number(values.greenLimit) || 0);
             state.settings.redLimit = Math.max(0, Number(values.redLimit) || 0);
-            state.settings.manualTotalBusts = String(values.manualTotalBusts || '').trim();
             state.settings.bailEducationDiscount = !!values.bailEducationDiscount;
             state.settings.bailLawFirmDiscount = !!values.bailLawFirmDiscount;
+            if (['auto', 'dark', 'light'].includes(values.theme)) state.settings.theme = values.theme;
 
             saveSettings();
 
@@ -397,11 +400,6 @@
             if (!keyPromise) {
               recalcStats();
               saveStats();
-            }
-
-            if (state.settings.manualTotalBusts) {
-              state.totalBusts = parseInt(state.settings.manualTotalBusts.replace(/,/g, ''), 10) || null;
-            } else if (!keyPromise) {
               keyPromise = refreshTotalBusts(false).then(() => renderAll());
             }
 
@@ -455,60 +453,69 @@
       body.bustr-plus-orange { --bustr-plus-color: #d08000; }
       body.bustr-plus-red { --bustr-plus-color: #e64d1a; }
       #nav-jail .bustr-plus-nav {
-        display: inline-flex; position: relative; top: 3px; align-items: center; justify-content: center;
-        min-width: 16px; margin-left: 4px; color: var(--bustr-plus-color, inherit); font-weight: 400;
-        line-height: 1; text-align: center; vertical-align: middle;
+        display: inline; position: static; margin-left: 4px;
+        color: var(--bustr-plus-color, inherit); font-weight: 400;
+        font-size: inherit; line-height: inherit; vertical-align: baseline;
       }
       #nav-jail .bustr-plus-pill {
-        position: absolute; top: 2px; right: 4px; min-width: 14px; max-width: 28px;
+        position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
+        min-width: 14px; max-width: 36px;
         text-align: center; color: var(--bustr-plus-color, #85b200);
-        font-size: 11px; font-weight: 400; pointer-events: none;
+        font-size: 11px; font-weight: 400; line-height: 1; pointer-events: none;
         overflow: hidden; text-overflow: clip; white-space: nowrap;
       }
+      @media (max-width: 640px) {
+        #bustr-plus-panel { right: 8px; top: 48px; width: calc(100vw - 16px); }
+        #bustr-plus-panel .cols-5 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        #bustr-plus-panel .cols-3 { grid-template-columns: 1fr auto auto; }
+      }
       #bustr-plus-panel {
-        --bustr-bg: #202020; --bustr-fg: #ddd; --bustr-border: #444; --bustr-header-border: #3a3a3a;
-        --bustr-input-bg: #111; --bustr-button-bg: #303030; --bustr-toggle-off: #555;
-        --bustr-danger-bg: #5b2520; --bustr-danger-border: #a94b3f; --bustr-danger-fg: #fff; --bustr-muted: #aaa;
-        position: fixed; z-index: 99999; right: 14px; top: 62px; width: min(470px, calc(100vw - 28px));
-        max-height: min(680px, calc(100vh - 92px)); overflow: hidden; background: var(--bustr-bg); color: var(--bustr-fg);
-        border: 1px solid var(--bustr-border); border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.55); font: 12px/1.4 Arial, sans-serif;
+        --bustr-bg: #1a1a1a; --bustr-fg: #ddd; --bustr-border: #333; --bustr-header-border: #2a2a2a;
+        --bustr-input-bg: #111; --bustr-button-bg: #2a2a2a; --bustr-toggle-off: #444;
+        --bustr-danger-bg: #4a1e1a; --bustr-danger-border: #8a3a32; --bustr-danger-fg: #fff; --bustr-muted: #999;
+        --bustr-accent: #4a7ab5;
+        position: fixed; z-index: 99999; right: 14px; top: 62px; width: min(460px, calc(100vw - 28px));
+        background: var(--bustr-bg); color: var(--bustr-fg);
+        border: 1px solid var(--bustr-border); border-radius: 4px; box-shadow: 0 4px 16px rgba(0,0,0,.4);
+        font: 12px/1.35 Arial, Helvetica, sans-serif;
       }
       #bustr-plus-panel.bustr-plus-light {
-        --bustr-bg: #f7f7f7; --bustr-fg: #242424; --bustr-border: #c9c9c9; --bustr-header-border: #d8d8d8;
-        --bustr-input-bg: #fff; --bustr-button-bg: #ececec; --bustr-toggle-off: #d0d0d0;
-        --bustr-danger-bg: #fff1f0; --bustr-danger-border: #c75146; --bustr-danger-fg: #8d1f17; --bustr-muted: #666;
+        --bustr-bg: #f4f4f4; --bustr-fg: #222; --bustr-border: #ccc; --bustr-header-border: #ddd;
+        --bustr-input-bg: #fff; --bustr-button-bg: #e8e8e8; --bustr-toggle-off: #ccc;
+        --bustr-danger-bg: #f8e8e6; --bustr-danger-border: #c45; --bustr-danger-fg: #8a1f17; --bustr-muted: #666;
+        --bustr-accent: #3a6a9a;
       }
       #bustr-plus-panel[hidden] { display: none; }
-      #bustr-plus-panel header { display: flex; align-items: center; justify-content: space-between; padding: 9px 11px; border-bottom: 1px solid var(--bustr-header-border); font-weight: 700; }
-      #bustr-plus-panel .header-actions { display: flex; align-items: center; gap: 6px; }
+      #bustr-plus-panel header { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; border-bottom: 1px solid var(--bustr-header-border); font-weight: 700; }
+      #bustr-plus-panel .header-actions { display: flex; align-items: center; gap: 4px; }
       #bustr-plus-panel button, #bustr-plus-panel input, #bustr-plus-panel select {
-        font: inherit; border-radius: 5px; border: 1px solid var(--bustr-border); background: var(--bustr-input-bg); color: var(--bustr-fg); min-height: 23px;
+        font: inherit; border-radius: 3px; border: 1px solid var(--bustr-border); background: var(--bustr-input-bg); color: var(--bustr-fg); min-height: 22px;
       }
-      #bustr-plus-panel button { cursor: pointer; padding: 2px 8px; background: var(--bustr-button-bg); }
-      #bustr-plus-panel button.primary { background: #3769a8; border-color: #5489c9; color: #fff; }
+      #bustr-plus-panel button { cursor: pointer; padding: 1px 7px; background: var(--bustr-button-bg); }
+      #bustr-plus-panel button.primary { background: var(--bustr-accent); border-color: #5a8ac5; color: #fff; }
       #bustr-plus-panel button.danger { background: var(--bustr-danger-bg); border-color: var(--bustr-danger-border); color: var(--bustr-danger-fg); }
-      #bustr-plus-panel input { box-sizing: border-box; width: 100%; padding: 3px 7px; }
-      #bustr-plus-panel .body { padding: 9px 11px 10px; display: grid; gap: 7px; max-height: calc(min(680px, calc(100vh - 92px)) - 47px); overflow-y: auto; }
-      #bustr-plus-panel .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; }
-      #bustr-plus-panel .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 10px; row-gap: 8px; align-items: end; }
-      #bustr-plus-panel .grid label { display: grid; grid-template-rows: 30px auto; min-width: 0; }
-      #bustr-plus-panel .toggles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-      #bustr-plus-panel .toggles label { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
-      #bustr-plus-panel .toggles span { margin: 0; line-height: 1.15; }
-      #bustr-plus-panel .toggles input[type="checkbox"] {
-        appearance: none; -webkit-appearance: none; position: relative; width: 34px; min-width: 34px; height: 18px;
-        min-height: 18px; margin: 0; border: 1px solid var(--bustr-border); border-radius: 999px;
-        background: var(--bustr-toggle-off); cursor: pointer; transition: background .16s ease, border-color .16s ease;
-      }
-      #bustr-plus-panel .toggles input[type="checkbox"]::after {
-        content: ""; position: absolute; width: 14px; height: 14px; left: 1px; top: 1px; border-radius: 50%;
-        background: var(--bustr-bg); box-shadow: 0 1px 3px rgba(0,0,0,.35); transition: transform .16s ease, background .16s ease;
-      }
-      #bustr-plus-panel .toggles input[type="checkbox"]:checked { border-color: #5489c9; background: #4278bd; }
-      #bustr-plus-panel .toggles input[type="checkbox"]:checked::after { transform: translateX(16px); background: #fff; }
-      #bustr-plus-panel .actions { position: sticky; bottom: -10px; padding-top: 6px; background: var(--bustr-bg); }
-      #bustr-plus-panel label span { display: block; color: var(--bustr-muted); margin-bottom: 1px; }
-      #bustr-plus-panel .label-line { display: flex; align-items: flex-end; align-content: flex-end; gap: 4px; min-width: 0; min-height: 25px; line-height: 1.15; flex-wrap: wrap; overflow: hidden; }
+      #bustr-plus-panel input { box-sizing: border-box; width: 100%; padding: 2px 6px; }
+      #bustr-plus-panel .body { padding: 6px 8px 8px; display: grid; gap: 6px; }
+      #bustr-plus-panel .status { padding: 5px 8px; border-radius: 3px; background: rgba(78,138,199,.12); color: #2a5a8a; font-size: 12px; font-weight: 600; }
+      #bustr-plus-panel.bustr-plus-light .status { background: rgba(78,138,199,.12); color: #2a5a8a; }
+      #bustr-plus-panel .box { padding: 8px; border: 1px solid var(--bustr-border); border-radius: 4px; background: rgba(0,0,0,.02); }
+      #bustr-plus-panel.bustr-plus-light .box { background: rgba(0,0,0,.02); }
+      #bustr-plus-panel .cols { display: grid; gap: 6px 8px; align-items: end; }
+      #bustr-plus-panel .cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      #bustr-plus-panel .cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+      #bustr-plus-panel .cols label { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+      #bustr-plus-panel .cols label span { font-size: 11px; color: var(--bustr-muted); }
+      #bustr-plus-panel .cols button.btn,
+      #bustr-plus-panel .cols button.tog,
+      #bustr-plus-panel .cols input,
+      #bustr-plus-panel .cols select { width: 100%; box-sizing: border-box; }
+      #bustr-plus-panel button.btn { background: #3d6eac; border-color: #3d6eac; color: #fff; font-weight: 600; }
+      #bustr-plus-panel button.tog { background: var(--bustr-toggle-off); border-color: var(--bustr-border); color: inherit; font-weight: 700; font-size: 11px; border-radius: 11px; min-height: 22px; }
+      #bustr-plus-panel button.tog.on { background: #4e8ac7; border-color: #4e8ac7; color: #fff; }
+      #bustr-plus-panel .row { display: flex; gap: 6px; align-items: center; }
+      #bustr-plus-panel .actions { justify-content: flex-end; }
+      #bustr-plus-panel label span { display: block; color: var(--bustr-muted); margin-bottom: 0; font-size: 11px; }
+      #bustr-plus-panel .label-line { display: flex; align-items: flex-end; align-content: flex-end; gap: 3px; min-width: 0; min-height: 20px; line-height: 1.1; flex-wrap: wrap; overflow: hidden; }
       #bustr-plus-panel .help-dot {
         display: inline-grid; place-items: center; width: 14px; height: 14px; margin-bottom: 1px;
         color: #5489c9; font-size: 12px; line-height: 1; cursor: help; outline: none;
@@ -656,61 +663,76 @@
     }
 
     const s = state.settings;
-    panel.classList.toggle('bustr-plus-light', s.theme === 'light');
+    const isLight = getEffectiveTheme() === 'light';
+    panel.classList.toggle('bustr-plus-light', isLight);
     panel.innerHTML = `
       <header>
         <span>${SCRIPT}</span>
         <span class="header-actions">
-          <button type="button" class="icon-btn" data-action="theme" title="${s.theme === 'light' ? 'Use dark panel' : 'Use light panel'}">${s.theme === 'light' ? '☀' : '☾'}</button>
           <button type="button" data-action="close">Close</button>
         </span>
       </header>
       <div class="body">
-        <div class="status">Estimated: ${formatAvailableWithTotal()} · score ${state.penaltyScore}/${state.penaltyThreshold || '?'}</div>
-        <div class="hint">One custom key: ${API_KEY_PERMISSION}. Log id ${BUST_LOG_ID} · desktop shows avail/total · PDA shows available only.</div>
-        <label>
-          <span>Custom API key</span>
-          <input id="bustr-plus-key" type="password" autocomplete="off" value="${escapeAttr(state.apiKey)}" placeholder="Paste 16 character Torn custom key">
-        </label>
-        <div class="row">
-          <button type="button" data-action="open-api">Generate custom key</button>
-          <button type="button" class="primary" data-action="save-key">Save and test</button>
+        <div class="status">Busts ${formatAvailableWithTotal()} · score ${state.penaltyScore}/${state.penaltyThreshold || '?'}</div>
+        <div id="bustr-plus-key-result" class="key-check-result" hidden></div>
+        <div class="box">
+          <div class="cols cols-3">
+            <label><span>Custom API key</span><input id="bustr-plus-key" type="password" autocomplete="off" value="${escapeAttr(state.apiKey)}" placeholder="16 character key"></label>
+            <label><span>&nbsp;</span><button type="button" class="btn" data-action="check-key">Check</button></label>
+            <label><span>&nbsp;</span><button type="button" class="btn" data-action="open-api">Generate</button></label>
+          </div>
         </div>
-        <div class="grid">
-          ${numberField('hardnessLimit', 'Hardness ceiling', s.hardnessLimit)}
-          ${numberField('customPenaltyThreshold', 'Manual penalty cap', s.customPenaltyThreshold)}
-          ${numberField('refreshSeconds', 'Refresh seconds', s.refreshSeconds)}
-          ${numberField('decayDivisorHours', 'Decay rate hrs', s.decayDivisorHours)}
-          ${numberField('decayWindowHours', 'Decay window hrs', s.decayWindowHours)}
-          ${numberField('greenLimit', 'Green at busts', s.greenLimit)}
-          ${numberField('redLimit', 'Red at busts', s.redLimit)}
-          ${numberField('playerLevel', 'Your level', s.playerLevel)}
-          ${numberField('otherBustSkillBonus', 'Other bust skill %', s.otherBustSkillBonus)}
+        <div class="box">
+          <div class="cols cols-5">
+            ${numberField('hardnessLimit', 'Hardness ceiling', s.hardnessLimit)}
+            ${numberField('customPenaltyThreshold', 'Manual penalty cap', s.customPenaltyThreshold)}
+            ${numberField('refreshSeconds', 'Refresh seconds', s.refreshSeconds)}
+            ${numberField('decayDivisorHours', 'Decay rate (hrs)', s.decayDivisorHours)}
+            ${numberField('decayWindowHours', 'Decay window (hrs)', s.decayWindowHours)}
+          </div>
         </div>
-        <div class="toggles">
-          <label><span>Hide hard</span><input id="bustr-plus-hideHardTargets" type="checkbox" ${s.hideHardTargets ? 'checked' : ''}></label>
-          <label><span>Sort easiest</span><input id="bustr-plus-sortByHardness" type="checkbox" ${s.sortByHardness ? 'checked' : ''}></label>
-          <label><span>Show success %</span><input id="bustr-plus-showSuccessChance" type="checkbox" ${s.showSuccessChance ? 'checked' : ''}></label>
-          <label><span>Faction +50%</span><input id="bustr-plus-factionBustSkill" type="checkbox" ${s.factionBustSkill ? 'checked' : ''}></label>
-          <label><span>Education +65%</span><input id="bustr-plus-educationBustSkill" type="checkbox" ${s.educationBustSkill ? 'checked' : ''}></label>
-          <label><span>Skip confirm</span><input id="bustr-plus-skipBustConfirm" type="checkbox" ${s.skipBustConfirm ? 'checked' : ''}></label>
-          <label><span>Bail edu %</span><input id="bustr-plus-bailEducationDiscount" type="checkbox" ${s.bailEducationDiscount ? 'checked' : ''}></label>
-          <label><span>Bail law 1★</span><input id="bustr-plus-bailLawFirmDiscount" type="checkbox" ${s.bailLawFirmDiscount ? 'checked' : ''}></label>
+        <div class="box">
+          <div class="cols cols-5">
+            ${numberField('greenLimit', 'Green at busts', s.greenLimit)}
+            ${numberField('redLimit', 'Red at busts', s.redLimit)}
+            ${numberField('playerLevel', 'Your level', s.playerLevel)}
+            ${numberField('otherBustSkillBonus', 'Other bust skill %', s.otherBustSkillBonus)}
+            <label><span>Theme</span>
+              <select id="bustr-plus-theme">
+                <option value="auto" ${s.theme === 'auto' ? 'selected' : ''}>Follow Torn</option>
+                <option value="dark" ${s.theme === 'dark' ? 'selected' : ''}>Dark</option>
+                <option value="light" ${s.theme === 'light' ? 'selected' : ''}>Light</option>
+              </select>
+            </label>
+          </div>
         </div>
-        <label>
-          <span>Total Busts (Manual Fallback)</span>
-          <input id="bustr-plus-manual-total" type="text" value="${escapeAttr(s.manualTotalBusts)}" placeholder="e.g., 8857">
-        </label>
-        <div class="row actions">
-          <button type="button" class="danger" data-action="forget-key">Forget key</button>
-          <button type="button" class="primary" data-action="save-settings">Save settings</button>
+        <div class="box">
+          <div class="cols cols-5">
+            ${toggleBtn('enabled', 'Active', s.enabled)}
+            ${toggleBtn('showHardness', 'Show hardness scores', s.showHardness)}
+            ${toggleBtn('hideHardTargets', 'Hide hard targets', s.hideHardTargets)}
+            ${toggleBtn('sortByHardness', 'Sort easiest first', s.sortByHardness)}
+            ${toggleBtn('showSuccessChance', 'Show success %', s.showSuccessChance)}
+          </div>
         </div>
-        <div class="hint">Hardness: level × (hours + 3). Success % is a community-derived estimate using your level, selected bust-skill bonuses and the same decay settings. It is not an official Torn probability.</div>
-        <div class="version">Version ${VERSION}</div>
+        <div class="box">
+          <div class="cols cols-5">
+            ${toggleBtn('factionBustSkill', 'Faction +50% bust skill', s.factionBustSkill)}
+            ${toggleBtn('educationBustSkill', 'Education +65% bust skill', s.educationBustSkill)}
+            ${toggleBtn('skipBustConfirm', 'Skip bust confirm', s.skipBustConfirm)}
+            ${toggleBtn('bailEducationDiscount', 'Bail: Education discount', s.bailEducationDiscount)}
+            ${toggleBtn('bailLawFirmDiscount', 'Bail: Law Firm 1-star discount', s.bailLawFirmDiscount)}
+          </div>
+        </div>
+        <div class="version">Changes are saved automatically. · Version ${VERSION}</div>
       </div>
     `;
     panel.hidden = false;
     wirePanel(panel);
+  }
+
+  function toggleBtn(name, label, on) {
+    return `<label><span>${label}</span><button type="button" class="tog${on ? ' on' : ''}" data-tog="${name}" aria-pressed="${on ? 'true' : 'false'}">${on ? 'On' : 'Off'}</button></label>`;
   }
 
   function numberField(name, label, value) {
@@ -736,49 +758,58 @@
       hideHelpTip();
       panel.hidden = true;
     });
-    panel.querySelector('[data-action="theme"]').addEventListener('click', () => {
-      hideHelpTip();
-      state.settings.theme = state.settings.theme === 'light' ? 'dark' : 'light';
-      saveSettings();
-      renderPanel(true);
-    });
     panel.querySelector('[data-action="open-api"]').addEventListener('click', () => {
       openUrl(API_KEY_URL);
     });
-    panel.querySelector('[data-action="save-key"]').addEventListener('click', async () => {
+    panel.querySelector('[data-action="check-key"]').addEventListener('click', () => {
+      checkApiKey(panel);
+    });
+    panel.querySelector('[data-action="save-key"]')?.addEventListener('click', async () => {
       const key = panel.querySelector('#bustr-plus-key').value.trim();
       if (!/^[A-Za-z0-9]{16}$/.test(key)) {
-        showPanelHint(panel, 'That does not look like a 16 character Torn API key.');
+        showPanelHint(panel, 'That does not look like a 16 character Torn API key.', 'bad');
         return;
       }
       setApiKey(key);
-      showPanelHint(panel, 'Testing key (log + personalstats)…');
+      showPanelHint(panel, 'Testing key (log + personalstats)…', 'warn');
       const ok = await loadBustData(true);
       await refreshTotalBusts(true);
       if (!ok) return;
-      showPanelHint(panel, `OK · available ${formatAvailable()} · total ${state.totalBusts != null ? state.totalBusts.toLocaleString() : '?'}`);
+      showPanelHint(panel, `OK · available ${formatAvailable()} · total ${state.totalBusts != null ? state.totalBusts.toLocaleString() : '?'}`, 'ok');
       renderAll();
-      renderPanel(true);
     });
-    panel.querySelector('[data-action="forget-key"]').addEventListener('click', () => {
-      deleteApiKey();
-      state.timestamps = [];
-      state.availableBusts = null;
-      state.totalBusts = null;
-      saveStats();
-      renderAll();
-      renderPanel(true);
+    panel.querySelectorAll('button.tog').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const on = btn.getAttribute('aria-pressed') !== 'true';
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        btn.classList.toggle('on', on);
+        btn.textContent = on ? 'On' : 'Off';
+        autoSave(panel);
+      });
     });
-    panel.querySelector('[data-action="save-settings"]').addEventListener('click', () => {
-      readSettingsFromPanel(panel);
-      saveSettings();
-      recalcStats();
-      saveStats();
-      renderAll();
-      startRefreshTimer();
-      renderPanel(true);
+    panel.querySelectorAll('input[type="number"], select').forEach(el => {
+      el.addEventListener('change', () => autoSave(panel));
     });
+    const keyInput = panel.querySelector('#bustr-plus-key');
+    if (keyInput) {
+      keyInput.addEventListener('change', () => {
+        const key = keyInput.value.trim();
+        if (/^[A-Za-z0-9]{16}$/.test(key)) {
+          setApiKey(key);
+          loadBustData(true).then(() => refreshTotalBusts(true)).then(() => renderAll());
+        }
+      });
+    }
     wireHelpTips(panel);
+  }
+
+  function autoSave(panel) {
+    readSettingsFromPanel(panel);
+    saveSettings();
+    recalcStats();
+    saveStats();
+    renderAll();
+    startRefreshTimer();
   }
 
   function wireHelpTips(panel) {
@@ -800,7 +831,7 @@
       document.body.appendChild(tip);
     }
     tip.textContent = text;
-    tip.classList.toggle('bustr-plus-light', state.settings.theme === 'light');
+    tip.classList.toggle('bustr-plus-light', getEffectiveTheme() === 'light');
     tip.style.left = '0px';
     tip.style.top = '0px';
 
@@ -822,9 +853,12 @@
     document.getElementById('bustr-plus-help-tip')?.remove();
   }
 
-  function showPanelHint(panel, message) {
-    const hint = panel.querySelector('.hint');
-    if (hint) hint.textContent = message;
+  function showPanelHint(panel, message, kind) {
+    const el = panel.querySelector('#bustr-plus-key-result');
+    if (!el) return;
+    el.hidden = false;
+    el.className = 'key-check-result ' + (kind || 'ok');
+    el.textContent = message;
   }
 
   function readSettingsFromPanel(panel) {
@@ -845,19 +879,23 @@
       const value = Math.floor(Number(el.value));
       if (Number.isFinite(value)) state.settings[key] = Math.max(rule.min, value);
     }
-    state.settings.hideHardTargets = !!panel.querySelector('#bustr-plus-hideHardTargets')?.checked;
-    state.settings.sortByHardness = !!panel.querySelector('#bustr-plus-sortByHardness')?.checked;
-    state.settings.skipBustConfirm = !!panel.querySelector('#bustr-plus-skipBustConfirm')?.checked;
-    state.settings.showSuccessChance = !!panel.querySelector('#bustr-plus-showSuccessChance')?.checked;
-    state.settings.factionBustSkill = !!panel.querySelector('#bustr-plus-factionBustSkill')?.checked;
-    state.settings.educationBustSkill = !!panel.querySelector('#bustr-plus-educationBustSkill')?.checked;
-    state.settings.bailEducationDiscount = !!panel.querySelector('#bustr-plus-bailEducationDiscount')?.checked;
-    state.settings.bailLawFirmDiscount = !!panel.querySelector('#bustr-plus-bailLawFirmDiscount')?.checked;
+    state.settings.hideHardTargets = isTogOn(panel, 'hideHardTargets');
+    state.settings.sortByHardness = isTogOn(panel, 'sortByHardness');
+    state.settings.skipBustConfirm = isTogOn(panel, 'skipBustConfirm');
+    state.settings.enabled = isTogOn(panel, 'enabled');
+    state.settings.showHardness = isTogOn(panel, 'showHardness');
+    state.settings.showSuccessChance = isTogOn(panel, 'showSuccessChance');
+    state.settings.factionBustSkill = isTogOn(panel, 'factionBustSkill');
+    state.settings.educationBustSkill = isTogOn(panel, 'educationBustSkill');
+    state.settings.bailEducationDiscount = isTogOn(panel, 'bailEducationDiscount');
+    state.settings.bailLawFirmDiscount = isTogOn(panel, 'bailLawFirmDiscount');
+    const themeSel = panel.querySelector('#bustr-plus-theme');
+    if (themeSel && ['auto', 'dark', 'light'].includes(themeSel.value)) state.settings.theme = themeSel.value;
+  }
 
-    const manualInput = panel.querySelector('#bustr-plus-manual-total');
-    if (manualInput) {
-      state.settings.manualTotalBusts = manualInput.value.trim();
-    }
+  function isTogOn(panel, name) {
+    const btn = panel.querySelector(`button.tog[data-tog="${name}"]`);
+    return btn ? btn.getAttribute('aria-pressed') === 'true' : !!state.settings[name];
   }
 
   function openUrl(url) {
@@ -868,6 +906,52 @@
       }
     } catch (err) {}
     window.open(url, '_blank', 'noopener');
+  }
+
+  function getEffectiveTheme() {
+    if (state.settings.theme === 'dark' || state.settings.theme === 'light') return state.settings.theme;
+    return document.body.classList.contains('dark-mode') ? 'dark' : 'light';
+  }
+
+  async function checkApiKey(panel) {
+    const key = state.apiKey || '';
+    if (!key) {
+      const msg = 'No key set.';
+      state.keyCheckMsg = msg;
+      if (panel) showPanelHint(panel, msg, 'bad');
+      else showHubStatus(msg);
+      return msg;
+    }
+    if (panel) showPanelHint(panel, 'Checking key…', 'warn');
+    else showHubStatus('Checking key…');
+    const results = [];
+    try {
+      const logUrl = `https://api.torn.com/user/?selections=log&log=${BUST_LOG_ID}&comment=BustrPlus&key=${encodeURIComponent(key)}`;
+      const logData = await requestJson(logUrl);
+      results.push(logData.error ? 'Log: missing or invalid' : 'Log: OK');
+    } catch (e) {
+      results.push('Log: failed');
+    }
+    try {
+      const psUrl = `https://api.torn.com/v2/user/personalstats?cat=jail&comment=BustrPlus&key=${encodeURIComponent(key)}`;
+      const psData = await requestJson(psUrl);
+      const count = parsePeopleBusted(psData);
+      results.push(psData.error || !Number.isFinite(count) ? 'Personal Stats: missing or invalid' : 'Personal Stats: OK');
+    } catch (e) {
+      results.push('Personal Stats: failed');
+    }
+    const msg = results.join(' · ');
+    state.keyCheckMsg = msg;
+    const kind = msg.includes('OK') && !msg.includes('missing') && !msg.includes('failed') ? 'ok' : 'warn';
+    if (panel) showPanelHint(panel, msg, kind);
+    else showHubStatus(msg);
+    setTimeout(() => { state.keyCheckMsg = ''; }, 8000);
+    return msg;
+  }
+
+  function showHubStatus(msg) {
+    const el = document.querySelector('.tsh-prefs-status');
+    if (el) el.textContent = msg;
   }
 
   function escapeAttr(value) {
@@ -1358,23 +1442,28 @@
     }
 
     const actionHeader = title.querySelector('.action');
-    if (actionHeader && !actionHeader.querySelector('.bustr-plus-col-settings')) {
-      const gearBtn = document.createElement('button');
-      gearBtn.type = 'button';
-      gearBtn.className = 'bustr-plus-col-settings';
-      gearBtn.title = 'Open BUSTR+ settings';
-      gearBtn.setAttribute('aria-label', 'Open BUSTR+ settings');
-      gearBtn.innerHTML = `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
-          <path fill="#fff" d="M24 13.616v-3.232c-1.651-.587-2.694-.752-3.219-2.019v-.001c-.527-1.271.1-2.134.847-3.707l-2.285-2.285c-1.561.742-2.433 1.375-3.707.847h-.001c-1.269-.526-1.435-1.576-2.019-3.219h-3.232c-.582 1.635-.749 2.692-2.019 3.219h-.001c-1.271.528-2.132-.098-3.707-.847l-2.285 2.285c.745 1.568 1.375 2.434.847 3.707-.527 1.271-1.584 1.438-3.219 2.02v3.232c1.632.58 2.692.749 3.219 2.019.53 1.282-.114 2.166-.847 3.707l2.285 2.286c1.562-.743 2.434-1.375 3.707-.847h.001c1.27.526 1.436 1.579 2.019 3.219h3.232c.582-1.636.75-2.69 2.027-3.222h.001c1.262-.524 2.12.101 3.698.851l2.285-2.286c-.744-1.563-1.375-2.433-.848-3.706.527-1.271 1.588-1.44 3.221-2.021zm-12 2.384c-2.209 0-4-1.791-4-4s1.791-4 4-4 4 1.791 4 4-1.791 4-4 4z"></path>
-        </svg>
-      `;
-      gearBtn.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        renderPanel(false);
-      });
-      actionHeader.appendChild(gearBtn);
+    if (actionHeader) {
+      const existing = actionHeader.querySelector('.bustr-plus-col-settings');
+      if (isHubPresent()) {
+        existing?.remove();
+      } else if (!existing) {
+        const gearBtn = document.createElement('button');
+        gearBtn.type = 'button';
+        gearBtn.className = 'bustr-plus-col-settings';
+        gearBtn.title = 'Open BUSTR+ settings';
+        gearBtn.setAttribute('aria-label', 'Open BUSTR+ settings');
+        gearBtn.innerHTML = `
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path fill="#fff" d="M24 13.616v-3.232c-1.651-.587-2.694-.752-3.219-2.019v-.001c-.527-1.271.1-2.134.847-3.707l-2.285-2.285c-1.561.742-2.433 1.375-3.707.847h-.001c-1.269-.526-1.435-1.576-2.019-3.219h-3.232c-.582 1.635-.749 2.692-2.019 3.219h-.001c-1.271.528-2.132-.098-3.707-.847l-2.285 2.285c.745 1.568 1.375 2.434.847 3.707-.527 1.271-1.584 1.438-3.219 2.02v3.232c1.632.58 2.692.749 3.219 2.019.53 1.282-.114 2.166-.847 3.707l2.285 2.286c1.562-.743 2.434-1.375 3.707-.847h.001c1.27.526 1.436 1.579 2.019 3.219h3.232c.582-1.636.75-2.69 2.027-3.222h.001c1.262-.524 2.12.101 3.698.851l2.285-2.286c-.744-1.563-1.375-2.433-.848-3.706.527-1.271 1.588-1.44 3.221-2.021zm-12 2.384c-2.209 0-4-1.791-4-4s1.791-4 4-4 4 1.791 4 4-1.791 4-4 4z"></path>
+          </svg>
+        `;
+        gearBtn.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          renderPanel(false);
+        });
+        actionHeader.appendChild(gearBtn);
+      }
     }
   }
 
@@ -1547,7 +1636,7 @@
     recalcStats();
     if (Number.isFinite(state.totalBusts)) {
       state.totalBusts += 1;
-      if (!state.settings.manualTotalBusts) saveTotalBusts(state.totalBusts);
+      saveTotalBusts(state.totalBusts);
     }
     saveStats();
     renderAll();
