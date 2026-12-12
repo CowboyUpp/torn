@@ -1,25 +1,25 @@
 // ==UserScript==
 // @name         Torn Script Hub
 // @namespace    https://greasyfork.org/en/users/1608691-cowboyup
-// @version      4.5.10
+// @version      4.5.14
 // @description  The central command center for your Torn scripts. Desktop: native sidebar item. Mobile/PDA: native Swiper slide. Dashboard for launch, prefs, library, and lightweight diagnostics. Now with a Watching section to track third-party scripts by GreasyFork ID, with auto version-checking.
 // @author       cowboyup
 // @match        https://www.torn.com/*
-// @icon         https://www.google.com/s2/favicons?sz=64&domain=torn.com
+// @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
 // @homepageURL  https://greasyfork.org/en/scripts/590550-torn-script-hub
 // @supportURL   https://greasyfork.org/en/scripts/590550-torn-script-hub/feedback
-// @downloadURL  https://update.greasyfork.org/scripts/590550/Torn%20Script%20Hub.user.js
-// @updateURL    https://update.greasyfork.org/scripts/590550/Torn%20Script%20Hub.meta.js
 // @run-at       document-start
 // @grant        GM_xmlhttpRequest
 // @connect      greasyfork.org
 // @license      MIT
+// @downloadURL https://update.greasyfork.org/scripts/590550/Torn%20Script%20Hub.user.js
+// @updateURL https://update.greasyfork.org/scripts/590550/Torn%20Script%20Hub.meta.js
 // ==/UserScript==
 
 (function () {
     'use strict';
 
-    const HUB_VERSION = '4.5.10';
+    const HUB_VERSION = '4.5.14';
     const EVENTS = Object.freeze({
         REGISTER:   'torn-script-hub:register',
         UNREGISTER: 'torn-script-hub:unregister',
@@ -1107,6 +1107,10 @@
                 }
                 const row = document.createElement('div');
                 row.className = 'tsh-pref-row';
+                if (section.cols) {
+                    row.style.gridTemplateColumns = `repeat(${section.cols}, minmax(0, 1fr))`;
+                    row.classList.add('tsh-pref-row-equal');
+                }
                 secFields.forEach(f => row.appendChild(createPrefField(script, f, refreshStatus)));
                 sec.appendChild(row);
                 body.appendChild(sec);
@@ -1422,7 +1426,14 @@ function closeMultiPopover() {
             input.title = field.hint || field.label || '';
             input.addEventListener('click', () => {
                 if (typeof field.onClick === 'function') {
-                    try { field.onClick(); } catch (e) { console.error(e); }
+                    try {
+                        const result = field.onClick();
+                        if (result && typeof result.then === 'function') {
+                            result.finally(() => { if (onAfterSave) onAfterSave(); });
+                        } else if (onAfterSave) {
+                            onAfterSave();
+                        }
+                    } catch (e) { console.error(e); }
                 } else if (field.url) {
                     window.open(field.url, '_blank', 'noopener');
                 }
@@ -2460,10 +2471,17 @@ function closeMultiPopover() {
                 font-size:11px; font-weight:700; cursor:pointer;
             }
             .tsh-pref-toggle.active { background:#4e8ac7; border-color:#4e8ac7; color:#fff; }
+            .tsh-pref-row-equal .tsh-pref-btn,
+            .tsh-pref-row-equal .tsh-pref-toggle,
+            .tsh-pref-row-equal .tsh-pref-select,
+            .tsh-pref-row-equal .tsh-pref-input {
+                width: 100%;
+                box-sizing: border-box;
+            }
             .tsh-pref-btn {
-                padding:6px 14px; border:1px solid #3d6eac; border-radius:3px;
+                padding:5px 8px; border:1px solid #3d6eac; border-radius:3px;
                 background:#3d6eac; color:#fff; font-size:12px; font-weight:600;
-                cursor:pointer; min-height:28px;
+                cursor:pointer; min-height:26px;
                 white-space:nowrap;
             }
             .tsh-pref-btn:hover { background:#355e94; }
@@ -2880,7 +2898,13 @@ function closeMultiPopover() {
                 closeDashboard();
             }
         }
-        if (e.shiftKey && (e.key === 'H' || e.key === 'h')) {
+        const active = document.activeElement;
+        const isEditing =
+            active instanceof HTMLElement &&
+            (active.isContentEditable ||
+                ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName));
+
+        if (!isEditing && !e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && (e.key === 'H' || e.key === 'h')) {
             e.preventDefault();
             setUIEnabled(!isUIEnabled());
         }
