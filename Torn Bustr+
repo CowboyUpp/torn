@@ -2,12 +2,12 @@
 // @name         Bustr+
 // @namespace    https://greasyfork.org/users/cowboyup
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
-// @version      1.5.28
+// @version      1.5.31
 // @description  Safer Torn jail-busting helper. Bust estimate, total people busted, hardness + estimated success %, in-place jail refresh, filtering, sorting, confirm skip. Script Hub + standalone sidebar. PDA compatible. Panel follows Torn light/dark.
 // @author       cowboyup
 // @license      MIT
 // @match        https://www.torn.com/*
-// @run-at       document-end
+// @run-at       document-idle
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
@@ -21,16 +21,17 @@
 
 (function () {
   'use strict';
+  try { document.documentElement.dataset.bustrBoot = '1.5.31'; } catch (e) {}
 
   const SCRIPT = 'Bustr+';
-  const VERSION = '1.5.28';
+  const VERSION = '1.5.31';
   const STORAGE_PREFIX = 'bustrPlusSafe.';
   // Single custom key: Log (available estimate) + Personal Stats (total peoplebusted)
   const API_KEY_PERMISSION = 'User / Log + Personal Stats';
   const API_KEY_URL = 'https://www.torn.com/preferences.php#tab=api?step=addNewKey&title=BUSTRPlus&user=log,personalstats';
   const BUST_LOG_ID = 5360;
   const HUB_ID = 'bustr-plus';
-  const CACHE_TTL_TOTAL = 6 * 60 * 60 * 1000; // 6 hours — total changes slowly
+  const CACHE_TTL_TOTAL = 6 * 60 * 60 * 1000; // 6 hours \u2014 total changes slowly
   const SCORE_WRAP_HTML =
     '<span class="title bold">SCORE</span>' +
     '<span class="bustr-plus-score-line"><span class="bustr-plus-hardness"></span><span class="bustr-plus-success-chance"></span></span>' +
@@ -267,9 +268,9 @@
   function getStatusText() {
     if (state.keyCheckMsg) return state.keyCheckMsg;
     if (!state.apiKey) {
-      return 'No API key — generate one custom key (Log + Personal Stats)';
+      return 'No API key \u2014 generate one custom key (Log + Personal Stats)';
     }
-    return `Busts ${formatAvailableWithTotal()} · score ${state.penaltyScore}/${state.penaltyThreshold || '?'}`;
+    return `Busts ${formatAvailableWithTotal()} \u00b7 score ${state.penaltyScore}/${state.penaltyThreshold || '?'}`;
   }
 
   function registerWithHub() {
@@ -301,9 +302,9 @@
         status: getStatusText,
         prefs: {
           fields: [
-            { key: 'apiKey', type: 'password', label: 'Custom API key (one key)', default: '', placeholder: '16 character Torn custom key', hint: 'One key only: User → Log and User → Personal Stats. Use Generate key.' },
+            { key: 'apiKey', type: 'password', label: 'Custom API key (one key)', default: '', placeholder: '16 character Torn custom key', hint: 'One key only: User \u2192 Log and User \u2192 Personal Stats. Use Generate key.' },
             { key: 'generateKey', type: 'button', label: 'Generate', hint: 'Opens Torn API key page pre-filled for log + personalstats', onClick: () => openUrl(API_KEY_URL) },
-            { key: 'checkKey', type: 'button', label: 'Check', hint: 'Verifies the current key has User → Log and User → Personal Stats', onClick: () => checkApiKey() },
+            { key: 'checkKey', type: 'button', label: 'Check', hint: 'Verifies the current key has User \u2192 Log and User \u2192 Personal Stats', onClick: () => checkApiKey() },
             { key: 'enabled', type: 'toggle', label: 'Active', default: true, hint: 'Turn Bustr+ on or off' },
             { key: 'skipBustConfirm', type: 'toggle', label: 'Skip bust confirm', default: true, hint: 'Automatically confirm bust actions' },
             { key: 'hideHardTargets', type: 'toggle', label: 'Hide hard targets', default: true, hint: 'Completely hide targets above the hardness ceiling' },
@@ -327,7 +328,7 @@
               { value: 'auto', label: 'Follow Torn' },
               { value: 'dark', label: 'Dark' },
               { value: 'light', label: 'Light' }
-            ], hint: 'Auto follows Torn’s light/dark mode. Override if you prefer a fixed panel style.' },
+            ], hint: 'Auto follows Torn\u2019s light/dark mode. Override if you prefer a fixed panel style.' },
           ],
           sections: [
             { keys: ['apiKey', 'checkKey', 'generateKey'], cols: 3 },
@@ -452,17 +453,15 @@
       body.bustr-plus-green { --bustr-plus-color: #85b200; }
       body.bustr-plus-orange { --bustr-plus-color: #d08000; }
       body.bustr-plus-red { --bustr-plus-color: #e64d1a; }
-      #nav-jail .bustr-plus-nav {
-        display: inline; position: static; margin-left: 4px;
-        color: var(--bustr-plus-color, inherit); font-weight: 400;
-        font-size: inherit; line-height: inherit; vertical-align: baseline;
+      #nav-jail a {
+        display: inline-flex !important; align-items: center !important; flex-wrap: nowrap;
       }
-      #nav-jail .bustr-plus-pill {
-        position: absolute; top: 50%; right: 4px; transform: translateY(-50%);
-        min-width: 14px; max-width: 36px;
-        text-align: center; color: var(--bustr-plus-color, #85b200);
-        font-size: 11px; font-weight: 400; line-height: 1; pointer-events: none;
-        overflow: hidden; text-overflow: clip; white-space: nowrap;
+      #nav-jail .bustr-plus-nav {
+        display: inline-flex; align-items: center; justify-content: center;
+        margin-left: 6px; padding: 0 2px;
+        font-weight: 700; font-size: inherit; line-height: 1;
+        vertical-align: middle; white-space: nowrap;
+        color: var(--bustr-plus-color, inherit);
       }
       @media (max-width: 640px) {
         #bustr-plus-panel { right: 8px; top: 48px; width: calc(100vw - 16px); }
@@ -673,7 +672,7 @@
         </span>
       </header>
       <div class="body">
-        <div class="status">Busts ${formatAvailableWithTotal()} · score ${state.penaltyScore}/${state.penaltyThreshold || '?'}</div>
+        <div class="status">Busts ${formatAvailableWithTotal()} \u00b7 score ${state.penaltyScore}/${state.penaltyThreshold || '?'}</div>
         <div id="bustr-plus-key-result" class="key-check-result" hidden></div>
         <div class="box">
           <div class="cols cols-3">
@@ -724,7 +723,7 @@
             ${toggleBtn('bailLawFirmDiscount', 'Bail: Law Firm 1-star discount', s.bailLawFirmDiscount)}
           </div>
         </div>
-        <div class="version">Changes are saved automatically. · Version ${VERSION}</div>
+        <div class="version">Changes are saved automatically. \u00b7 Version ${VERSION}</div>
       </div>
     `;
     panel.hidden = false;
@@ -748,7 +747,7 @@
       otherBustSkillBonus: 'Additional busting-skill/success bonus percentage.',
     }[name];
     const info = help
-      ? `<span class="help-dot" tabindex="0" role="note" aria-label="${escapeAttr(help)}" data-tip="${escapeAttr(help)}">ⓘ</span>`
+      ? `<span class="help-dot" tabindex="0" role="note" aria-label="${escapeAttr(help)}" data-tip="${escapeAttr(help)}">\u24d8</span>`
       : '';
     return `<label><span class="label-line"><span>${label}</span>${info}</span><input id="bustr-plus-${name}" type="number" step="1" min="0" value="${escapeAttr(value)}"></label>`;
   }
@@ -771,11 +770,11 @@
         return;
       }
       setApiKey(key);
-      showPanelHint(panel, 'Testing key (log + personalstats)…', 'warn');
+      showPanelHint(panel, 'Testing key (log + personalstats)\u2026', 'warn');
       const ok = await loadBustData(true);
       await refreshTotalBusts(true);
       if (!ok) return;
-      showPanelHint(panel, `OK · available ${formatAvailable()} · total ${state.totalBusts != null ? state.totalBusts.toLocaleString() : '?'}`, 'ok');
+      showPanelHint(panel, `OK \u00b7 available ${formatAvailable()} \u00b7 total ${state.totalBusts != null ? state.totalBusts.toLocaleString() : '?'}`, 'ok');
       renderAll();
     });
     panel.querySelectorAll('button.tog').forEach(btn => {
@@ -922,8 +921,8 @@
       else showHubStatus(msg);
       return msg;
     }
-    if (panel) showPanelHint(panel, 'Checking key…', 'warn');
-    else showHubStatus('Checking key…');
+    if (panel) showPanelHint(panel, 'Checking key\u2026', 'warn');
+    else showHubStatus('Checking key\u2026');
     const results = [];
     try {
       const logUrl = `https://api.torn.com/user/?selections=log&log=${BUST_LOG_ID}&comment=BustrPlus&key=${encodeURIComponent(key)}`;
@@ -940,7 +939,7 @@
     } catch (e) {
       results.push('Personal Stats: failed');
     }
-    const msg = results.join(' · ');
+    const msg = results.join(' \u00b7 ');
     state.keyCheckMsg = msg;
     const kind = msg.includes('OK') && !msg.includes('missing') && !msg.includes('failed') ? 'ok' : 'warn';
     if (panel) showPanelHint(panel, msg, kind);
@@ -970,8 +969,15 @@
     return `${avail} / ${total}`;
   }
 
+  // The top slider has no room: show just the available busts there.
+  // The flyout side menu and the desktop sidebar show "available / total".
+  function isSliderNav() {
+    const jail = document.getElementById('nav-jail');
+    return !!(jail && jail.closest('.swiper-slide'));
+  }
+
   function formatNavCounter() {
-    return isCompactNav() ? String(formatAvailable()) : formatAvailableWithTotal();
+    return isSliderNav() ? String(formatAvailable()) : formatAvailableWithTotal();
   }
 
   function isCompactNav() {
@@ -1202,33 +1208,22 @@
     try {
       const jailNav = await waitFor('#nav-jail', 5000);
       const anchor = jailNav.querySelector('a') || jailNav;
-      const compact = isCompactNav();
       const label = formatNavCounter();
-      const tip = compact
-        ? `Available busts (est.): ${formatAvailable()} · score ${state.penaltyScore}/${state.penaltyThreshold || '?'}`
-        : `Available/total: ${formatAvailableWithTotal()} · score ${state.penaltyScore}/${state.penaltyThreshold || '?'}`;
+      const tip = isSliderNav()
+        ? `Available busts (est.): ${formatAvailable()} \u00b7 score ${state.penaltyScore}/${state.penaltyThreshold || '?'}`
+        : `Available/total: ${formatAvailableWithTotal()} \u00b7 score ${state.penaltyScore}/${state.penaltyThreshold || '?'}`;
 
-      if (!compact) {
-        let stats = anchor.querySelector('.bustr-plus-nav');
-        if (!stats) {
-          stats = document.createElement('span');
-          stats.className = 'bustr-plus-nav';
-          anchor.appendChild(stats);
-        }
-        jailNav.querySelector('.bustr-plus-pill')?.remove();
-        stats.textContent = label;
-        stats.title = tip;
-      } else {
-        let pill = jailNav.querySelector('.bustr-plus-pill');
-        if (!pill) {
-          pill = document.createElement('span');
-          pill.className = 'bustr-plus-pill';
-          jailNav.appendChild(pill);
-        }
-        anchor.querySelector('.bustr-plus-nav')?.remove();
-        pill.textContent = label;
-        pill.title = tip;
+      // Same approach as HoF Battle Stat Rank: one badge span inside the nav link,
+      // for desktop, flyout and top slider alike.
+      jailNav.querySelector('.bustr-plus-pill')?.remove();
+      let stats = anchor.querySelector('.bustr-plus-nav');
+      if (!stats) {
+        stats = document.createElement('span');
+        stats.className = 'bustr-plus-nav';
+        anchor.appendChild(stats);
       }
+      stats.textContent = label;
+      stats.title = tip;
     } catch (err) {
       // Silent fail for nav stats
     } finally {
@@ -1426,7 +1421,7 @@
       const refresh = document.createElement('button');
       refresh.type = 'button';
       refresh.className = 'bustr-plus-jail-refresh';
-      refresh.textContent = '↻';
+      refresh.textContent = '\u21bb';
       refresh.title = 'Refresh inmates';
       refresh.setAttribute('aria-label', 'Refresh inmates');
       refresh.addEventListener('click', (event) => {
@@ -1503,13 +1498,13 @@
     }
     const bail = wrap.querySelector('.bustr-plus-bail-cost');
     if (bail) {
-      const bailText = Number.isFinite(bailAmount) ? '≈ $' + bailAmount.toLocaleString('en-US') : '';
+      const bailText = Number.isFinite(bailAmount) ? '\u2248 $' + bailAmount.toLocaleString('en-US') : '';
       if (bail.textContent !== bailText) bail.textContent = bailText;
       bail.style.display = bailText ? 'block' : 'none';
       const discounts = [];
       if (state.settings.bailEducationDiscount) discounts.push('education (up to 57.25%)');
       if (state.settings.bailLawFirmDiscount) discounts.push('Law Firm 1-star (50%)');
-      bail.title = 'Estimated bail from level × remaining jail minutes × $100' + (discounts.length ? '; discounts: ' + discounts.join(', ') : '; no discounts applied') + '. Actual amount may vary with timer seconds and game-side discount rules.';
+      bail.title = 'Estimated bail from level \u00d7 remaining jail minutes \u00d7 $100' + (discounts.length ? '; discounts: ' + discounts.join(', ') : '; no discounts applied') + '. Actual amount may vary with timer seconds and game-side discount rules.';
     }
   }
 
@@ -1680,6 +1675,7 @@
   // INITIALIZATION
   // =========================================================================
   async function init() {
+    try { console.log('[Bustr+] started ' + VERSION + ' (' + document.readyState + ')'); } catch (e) {}
     loadState();
     registerWithHub();
 
