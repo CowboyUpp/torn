@@ -4500,7 +4500,10 @@ function buildStatsPopup(body) {
 // Lower-class entries are deliberately not guessed where no verified leader
 // or exact setup has been recorded yet.
 const MECHANIC_CLASS_LEADERS = {
-    // User-supplied fallback list. Live Torn records take precedence when available.
+    // User-supplied record-holder data. Live Torn records take precedence when available.
+    'Uptown': {
+        B: { car: 'Volt MNG', source: 'User-confirmed current Uptown Class B record holder', setup: null }
+    },
     'Mudpit': {
         A: { car: 'Edomondo NSX', source: 'Previously supplied Class A record car', setup: null },
         B: { car: 'Colina Tanprice', source: 'Previously supplied Class B record car', setup: { gearbox: 'long ratio', turbo: 't3', surface: 'dirt' } },
