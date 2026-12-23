@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.18.0-pda';
+const SCRIPT_VERSION = '2.18.4-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -217,10 +217,45 @@ let currentRaceLaps = 0;
 let currentRaceId   = '';
 let lastSpeedFireworkRaceId = '';
 let lastLapFireworkRaceId = '';
+const RACE_RESULTS_CACHE_KEY = 'rslog_race_results_cache_v1';
+const RACE_RESULTS_CACHE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 let cachedRaceResults = null;
 let lastRaceResultKey = '';
 let lastResultsRenderAt = 0;
 let raceResultsVisible = false;
+
+function readPersistedRaceResults(raceId) {
+    try {
+        const saved = GM_getValue(RACE_RESULTS_CACHE_KEY, null);
+        if (!saved || String(saved.raceId) !== String(raceId)
+            || Date.now() - Number(saved.savedAt || 0) > RACE_RESULTS_CACHE_MAX_AGE
+            || !saved.results || !Array.isArray(saved.results.finishers)
+            || !Array.isArray(saved.results.crashes)) return null;
+        return saved;
+    } catch (_) { return null; }
+}
+
+function persistRaceResults() {
+    if (!currentRaceId || !cachedRaceResults) return;
+    try {
+        GM_setValue(RACE_RESULTS_CACHE_KEY, {
+            raceId: String(currentRaceId),
+            resultKey: lastRaceResultKey,
+            results: cachedRaceResults,
+            visible: !!raceResultsVisible,
+            savedAt: Date.now()
+        });
+    } catch (error) {
+        console.debug('[Pitstop] Could not persist race results.', error);
+    }
+}
+
+function persistRaceResultsVisibility() {
+    const saved = readPersistedRaceResults(currentRaceId);
+    if (!saved) return;
+    saved.visible = !!raceResultsVisible;
+    try { GM_setValue(RACE_RESULTS_CACHE_KEY, saved); } catch (_) { /* storage unavailable */ }
+}
 let warpMessageQueue = [];
 let lastWarpMessage = '';
 let racingSkillStateLoaded = false;
@@ -976,7 +1011,23 @@ GM_addStyle(`
     .rslogMechanicRecommended { display: flex; flex-direction: column; gap: 6px; }
     .rslogMechanicRecommendedCar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 8px; border: 1px solid var(--pp-border); border-radius: 5px; }
     .rslogMechanicRecommendedCar strong { font-size: 12px; }
-    .rslogMechanicRecommendedCar span { font-size: 10px; opacity: .65; }
+    .rslogMechanicRecommendedIdentity { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .rslogMechanicRecommendedIdentity span { font-size: 10px; opacity: .65; }
+    .rslogMechanicRecommendedScore { font-size: 10px; font-variant-numeric: tabular-nums; opacity: .8; text-align: right; white-space: nowrap; }
+    .rslogMechanicCategoryList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; }
+    .rslogMechanicCategory { border: 1px solid var(--pp-border); border-radius: 5px; overflow: hidden; min-width: 0; }
+    .rslogMechanicCategory summary { display: flex; align-items: center; gap: 7px; padding: 7px; cursor: pointer; list-style: none; }
+    .rslogMechanicCategory summary::-webkit-details-marker { display: none; }
+    .rslogMechanicCategory summary strong { font-size: 10px; flex: 1; min-width: 0; }
+    .rslogMechanicCategoryMark { width: 17px; height: 17px; display: grid; place-items: center; border-radius: 50%; font-size: 12px; font-weight: 800; flex: 0 0 auto; }
+    .rslogMechanicCategoryMark-full { color: #16834a; background: rgba(22,131,74,.12); }
+    .rslogMechanicCategoryMark-none { color: #c33b3b; background: rgba(195,59,59,.12); }
+    .rslogMechanicCategoryMark-partial { color: #b7791f; background: rgba(183,121,31,.14); }
+    .rslogMechanicCategoryMark-unknown { color: var(--pp-muted, #888); background: var(--pp-input-bg); }
+    .rslogMechanicCategoryCount { font-size: 9px; opacity: .65; white-space: nowrap; }
+    .rslogMechanicCategoryDetail { padding: 0 8px 8px 31px; display: flex; flex-direction: column; gap: 4px; }
+    .rslogMechanicCategoryDetail .rslogMechanicPartChip { display: block; width: fit-content; max-width: 100%; }
+    .rslogMechanicInstalled { display: flex; flex-wrap: wrap; gap: 5px; }
     .rslogMechanicGarageActions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
     .rslogMechanicGarageList { display: flex; flex-direction: column; gap: 7px; }
     .rslogMechanicGarageRow { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--pp-border); border-radius: 5px; }
@@ -1012,6 +1063,7 @@ GM_addStyle(`
     .rslogPdaMode .rslogMechanicField select { min-height: 40px; font-size: 14px; }
     .rslogPdaMode .rslogMechanicClasses .rslogSegBtn { min-height: 36px; }
     .rslogPdaMode .rslogMechanicSetup { grid-template-columns: 1fr 1fr; }
+    .rslogPdaMode .rslogMechanicCategoryList { grid-template-columns: 1fr; }
     .rslogPopPanel { position: relative; display: flex; flex-direction: column; width: min(400px, calc(100vw - 12px)); max-height: min(82vh, 720px); box-sizing: border-box; border: 1px solid var(--pp-border); border-radius: 8px; background: var(--pp-bg); color: var(--pp-color); box-shadow: 0 6px 20px rgba(0,0,0,0.5); overflow: hidden; }
     .rslogPopHead { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid rgba(128,128,128,0.25); }
     .rslogPopTitle { font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
@@ -1650,6 +1702,7 @@ function toggleRaceResults() {
     } else {
         removeRaceResultLabels();
     }
+    persistRaceResultsVisibility();
     updateResultsToggleButton();
 }
 
@@ -2276,6 +2329,12 @@ function cacheRaceResultsFromResponse(data) {
             lastLapFireworkRaceId = '';
         }
         currentRaceId = nextRaceId;
+        const savedResults = readPersistedRaceResults(nextRaceId);
+        if (savedResults) {
+            cachedRaceResults = savedResults.results;
+            lastRaceResultKey = savedResults.resultKey || '';
+            raceResultsVisible = !!savedResults.visible;
+        }
         updateRaceLinkButton();
     }
     updateRacingSkillFromResponse(data);
@@ -2310,6 +2369,7 @@ function cacheRaceResultsFromResponse(data) {
             cachedRaceResults = results;
             lastRaceResultKey = resultKey;
             lastResultsRenderAt = 0;
+            persistRaceResults();
             updateResultsToggleButton();
         }
     }
@@ -4597,6 +4657,57 @@ function mechanicUpgradeForPart(partId, catalog) {
     return null;
 }
 
+const MECHANIC_UPGRADE_CATEGORIES = [
+    { key: 'aerodynamics', label: 'Aerodynamics', match: /aero|spoiler|body.?kit|downforce|air.?dam/i },
+    { key: 'brakes', label: 'Brakes', match: /brak/i },
+    { key: 'engine', label: 'Engine', match: /engine|ecu|remap|turbo|intercool/i },
+    { key: 'exhaust', label: 'Exhaust', match: /exhaust|muffler|header/i },
+    { key: 'fuel', label: 'Fuel', match: /fuel|injector|pump|tank/i },
+    { key: 'safety', label: 'Safety', match: /safety|cage|harness|fire.?suppress|roll.?bar/i },
+    { key: 'suspension', label: 'Suspension', match: /suspension|coil.?over|spring|damper/i },
+    { key: 'transmission', label: 'Transmission', match: /gearbox|transmission|clutch|differential|gear.?ratio/i },
+    { key: 'weight', label: 'Weight reduction', match: /weight|lighten|carbon.?fibre|carbon.?fiber/i },
+    { key: 'wheels', label: 'Wheels & tyres', match: /wheel|tyre|tire|rim/i }
+];
+
+function mechanicUpgradeCategory(upgrade) {
+    const source = `${upgrade?.subcategory || ''} ${upgrade?.name || ''}`.toLowerCase();
+    return MECHANIC_UPGRADE_CATEGORIES.find(category => category.match.test(source)) || null;
+}
+
+function mechanicUpgradeStage(upgrade) {
+    return stageFromUpgradeText(upgrade?.name || upgrade?.subcategory || '');
+}
+
+function mechanicGarageCategoryState(car, catalog) {
+    const partsKnown = Array.isArray(car?.parts);
+    const installed = partsKnown
+        ? car.parts.map(id => mechanicUpgradeForPart(id, catalog)).filter(Boolean)
+        : [];
+    const catalogue = Array.from(catalog.values());
+    return MECHANIC_UPGRADE_CATEGORIES.map(category => {
+        const available = catalogue.filter(upgrade => mechanicUpgradeCategory(upgrade)?.key === category.key);
+        const fitted = installed.filter(upgrade => mechanicUpgradeCategory(upgrade)?.key === category.key);
+        if (!partsKnown || !catalogue.length || !available.length) {
+            return { ...category, status: 'unknown', detail: 'Torn does not provide enough catalogue/installed-part information to verify this category.', fitted, available };
+        }
+        if (!fitted.length) {
+            return { ...category, status: 'none', detail: 'No upgrade in this category is listed as fitted.', fitted, available };
+        }
+        const availableStages = available.map(mechanicUpgradeStage).filter(stage => stage > 0);
+        const fittedStages = fitted.map(mechanicUpgradeStage).filter(stage => stage > 0);
+        if (availableStages.length && fittedStages.length) {
+            const maxStage = Math.max(...availableStages);
+            const fittedStage = Math.max(...fittedStages);
+            if (fittedStage >= maxStage) {
+                return { ...category, status: 'full', detail: `Stage ${fittedStage} fitted (highest catalogue stage).`, fitted, available };
+            }
+            return { ...category, status: 'partial', detail: `Stage ${fittedStage} fitted; catalogue goes up to Stage ${maxStage}.`, fitted, available };
+        }
+        return { ...category, status: 'partial', detail: 'Upgrade fitted; Torn catalogue does not expose a reliable maximum level for this category.', fitted, available };
+    });
+}
+
 function mechanicCarItemId(car) {
     return String(car?.car_item_id ?? car?.item_id ?? car?.id ?? '');
 }
@@ -4666,9 +4777,8 @@ function rankMechanicCars(cars, raceClass, trackName, surface, records) {
             sum + (stats[key] / max[key]) * weights[key] * 100, 0);
         const name = mechanicCarSpecName(car);
         const recordIndex = recordRanks.get(name.toLowerCase());
-        const recordBonus = recordIndex === undefined ? 0 : Math.max(4, 18 - recordIndex * 3);
-        return { name, stats, score: specScore + recordBonus, recordRank: recordIndex === undefined ? null : recordIndex + 1 };
-    }).sort((a, b) => b.score - a.score);
+        return { name, stats, score: specScore, recordRank: recordIndex === undefined ? null : recordIndex + 1 };
+    }).sort((a, b) => b.score - a.score || (a.recordRank || 99) - (b.recordRank || 99));
 }
 
 function buildMechanicPopup(body) {
@@ -4821,21 +4931,34 @@ function buildMechanicPopup(body) {
                     head.appendChild(popEl('strong', '', car.car_item_name || car.car_name || 'Unknown car'));
                     head.appendChild(popEl('span', '', car.car_name ? `“${car.car_name}”` : `#${car.id ?? '?'}`));
                     row.appendChild(head);
-                    const installed = (Array.isArray(car.parts) ? car.parts : [])
-                        .map(id => mechanicUpgradeForPart(id, garageState.catalog)).filter(Boolean);
-                    if (installed.length) {
-                        const parts = popEl('div', 'rslogMechanicInstalled');
-                        installed.forEach(part => parts.appendChild(popEl('span', 'rslogMechanicPartChip', part.name || `Upgrade #${part.id}`)));
-                        row.appendChild(parts);
-                    } else {
-                        row.appendChild(popEl('div', 'rslogMechanicIntro', 'No installed upgrades reported by Torn.'));
-                    }
-                    const installedSubs = new Set(installed.map(part => String(part.subcategory || '').toLowerCase()));
-                    const coreCategories = ['tyres', 'suspension', 'gearbox', 'turbo'];
-                    const missing = coreCategories.filter(category => !installedSubs.has(category));
-                    row.appendChild(popEl('div', 'rslogMechanicIntro', missing.length
-                        ? `No fitted part found for: ${missing.join(', ')}.`
-                        : 'Tyres, suspension, gearbox and turbo are all represented in the fitted-parts data.'));
+                    const categories = mechanicGarageCategoryState(car, garageState.catalog);
+                    const legend = popEl('div', 'rslogMechanicIntro', '✓ Fully verified · ◐ Partial / level uncertain · ✕ No fitted upgrade · ? Cannot verify');
+                    row.appendChild(legend);
+                    const categoryList = popEl('div', 'rslogMechanicCategoryList');
+                    categories.forEach(category => {
+                        const details = document.createElement('details');
+                        details.className = 'rslogMechanicCategory';
+                        const summary = document.createElement('summary');
+                        const mark = popEl('span', `rslogMechanicCategoryMark rslogMechanicCategoryMark-${category.status}`,
+                            category.status === 'full' ? '✓' : category.status === 'none' ? '✕' : category.status === 'unknown' ? '?' : '◐');
+                        summary.appendChild(mark);
+                        summary.appendChild(popEl('strong', '', category.label));
+                        const count = popEl('span', 'rslogMechanicCategoryCount',
+                            category.status === 'unknown' ? 'not verified' : `${category.fitted.length} fitted`);
+                        summary.appendChild(count);
+                        details.appendChild(summary);
+                        const detail = popEl('div', 'rslogMechanicCategoryDetail');
+                        detail.appendChild(popEl('div', 'rslogMechanicIntro', category.detail));
+                        if (category.fitted.length) {
+                            category.fitted.forEach(part => detail.appendChild(popEl('div', 'rslogMechanicPartChip',
+                                part.name || `Upgrade #${part.id}`)));
+                        } else if (category.status === 'none') {
+                            detail.appendChild(popEl('div', 'rslogMechanicIntro', 'No fitted parts in this category.'));
+                        }
+                        details.appendChild(detail);
+                        categoryList.appendChild(details);
+                    });
+                    row.appendChild(categoryList);
                     list.appendChild(row);
                 });
                 garageCard.appendChild(list);
@@ -4878,29 +5001,23 @@ function buildMechanicPopup(body) {
                     : 'No eligible car specifications were returned for this class. Refresh the garage and check the API response before relying on a recommendation.'));
         } else {
             const recommended = popEl('div', 'rslogMechanicRecommended');
+            const rankedByName = new Map(rankedCars.map(entry => [entry.name.toLowerCase(), entry]));
             recommendedCars.forEach((name, index) => {
                 const row = popEl('div', 'rslogMechanicRecommendedCar');
-                row.appendChild(popEl('strong', '', name));
-                row.appendChild(popEl('span', '', index === 0 ? 'Primary pick' : 'Alternative'));
+                const entry = rankedByName.get(name.toLowerCase());
+                const identity = popEl('div', 'rslogMechanicRecommendedIdentity');
+                identity.appendChild(popEl('strong', '', name));
+                identity.appendChild(popEl('span', '', index === 0 ? 'Primary pick' : 'Alternative'));
+                row.appendChild(identity);
+                const evidence = entry
+                    ? `Track fit ${entry.score.toFixed(1)}%${entry.recordRank ? ` · Record #${entry.recordRank}` : ''}`
+                    : 'Curated build';
+                row.appendChild(popEl('span', 'rslogMechanicRecommendedScore', evidence));
                 recommended.appendChild(row);
             });
             card.appendChild(recommended);
-            const sourceText = selectedClass === 'A'
-                ? 'Class A choices use the established track builds, supplemented by live record cars.'
-                : `Ranked from Torn stock specifications for this track and class${recordCars.length ? ', with a bonus for cars appearing in the live record list.' : '. No published records were available, so the ranking uses stock specifications only.'} ${classData?.source ? ` ${classData.source}.` : ''}`;
+            const sourceText = `Track fit is a relative stock-stat score: each car's top speed, acceleration, braking, handling and ${surface} rating are normalised against the best eligible car in this class, then weighted for this track. It is not a win probability or predicted lap-time gain. Live record position is shown separately as evidence. ${classData?.source ? `${classData.source}.` : ''}`;
             card.appendChild(popEl('div', 'rslogMechanicIntro', sourceText));
-            if (selectedClass !== 'A' && rankedCars.length) {
-                const scoreList = popEl('div', 'rslogMechanicRecordList');
-                rankedCars.slice(0, 5).forEach((entry, index) => {
-                    const row = popEl('div', 'rslogMechanicRecordRow');
-                    row.appendChild(popEl('span', 'rslogMechanicRecordRank', `#${index + 1}`));
-                    row.appendChild(popEl('span', 'rslogMechanicRecordCar', entry.name));
-                    row.appendChild(popEl('span', 'rslogMechanicRecordTime',
-                        entry.recordRank ? `Record #${entry.recordRank}` : `Spec ${entry.score.toFixed(1)}`));
-                    scoreList.appendChild(row);
-                });
-                card.appendChild(scoreList);
-            }
         }
 
         const setupGrid = popEl('div', 'rslogMechanicSetup');
