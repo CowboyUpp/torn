@@ -757,7 +757,6 @@ GM_addStyle(`
     .rslogPdaMode #rslogNewRecord { grid-column: 1 / -1; font-size: 24px; text-align: center; }
     .rslogPdaMode #rslogSpeedToggle { margin-left: 0; }
     .rslogPdaMode .rslogToggle,
-    .rslogPdaMode #rslogLiveModeBtn,
     .rslogPdaMode #rslogLobbyBtn,
     .rslogPdaMode .rslogCsvBtn,
     .rslogPdaMode .rslogClearBtn,
