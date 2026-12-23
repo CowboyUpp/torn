@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.15.4-pda
+// @version      2.15.5-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.15.4-pda';
+const SCRIPT_VERSION = '2.15.5-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -205,6 +205,7 @@ const PARTICIPANT_RS_API_KEY = 'rslog_participant_rs_api_key';
 const PARTICIPANT_RS_CACHE_KEY = 'rslog_participant_rs_cache';
 const PARTICIPANT_RS_CACHE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const PARTICIPANT_RS_FETCH_INTERVAL_MS = 1500;
+const RACE_TOP_SPEED_KEY_PREFIX = 'rslog_race_top_speed_';
 
 // ─── State ─────────────────────────────────────────────────────────────────────
 let last_compl      = -1.0;
@@ -318,7 +319,6 @@ function maybeClear() {
         speedInterval = 0;
     }
     resetSpeedSampling();
-    sessionTopSpeed = 0;
 }
 
 // ─── Storage ───────────────────────────────────────────────────────────────────
@@ -341,6 +341,17 @@ function getSpeedLog() {
 
 function saveSpeedLog(log) {
     GM_setValue('torn_top_speeds', JSON.stringify(log));
+}
+
+function loadRaceTopSpeed(raceId) {
+    if (!raceId) return 0;
+    const value = Number(GM_getValue(RACE_TOP_SPEED_KEY_PREFIX + String(raceId), 0));
+    return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function saveRaceTopSpeed(raceId, speed) {
+    if (!raceId || !Number.isFinite(speed) || speed <= 0) return;
+    GM_setValue(RACE_TOP_SPEED_KEY_PREFIX + String(raceId), speed);
 }
 
 function carKey(carImg) {
@@ -2237,6 +2248,9 @@ function cacheRaceResultsFromResponse(data) {
             // Bind the selected car to this race once. The garage selection can
             // change after the race, so later DOM reads must not rewrite history.
             currentCar = parseCarImg();
+            sessionTopSpeed = loadRaceTopSpeed(nextRaceId);
+            $('#rslogSessionTopVal').text(sessionTopSpeed.toFixed(2));
+            $('#rslogToolbarTop').text(sessionTopSpeed.toFixed(2) + ' mph');
             resetSpeedSampling();
             lastSpeedFireworkRaceId = '';
             lastLapFireworkRaceId = '';
@@ -2496,6 +2510,7 @@ function startSpeedLoop() {
             $('#rslogSpeed, #rslogToolbarSpeed').text(speed.toFixed(2) + ' mph');
             if (speed > sessionTopSpeed) {
                 sessionTopSpeed = speed;
+                saveRaceTopSpeed(currentRaceId, sessionTopSpeed);
                 $('#rslogSessionTopVal').text(speed.toFixed(2));
                 $('#rslogToolbarTop').text(speed.toFixed(2) + ' mph');
             }
@@ -4495,7 +4510,6 @@ function cleanupRaceState(preserveRaceData = false) {
         raceResultsVisible = false;
     }
     last_compl      = -1.0;
-    sessionTopSpeed = 0;
     _initialized    = false;
 }
 
