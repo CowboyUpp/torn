@@ -4622,9 +4622,10 @@ function buildMechanicPopup(body) {
         const classData = MECHANIC_CLASS_LEADERS[selectedTrack]?.[selectedClass] || null;
         const general = RECOMMENDATIONS[selectedTrack];
         let recommendedCars = [];
-        if (selectedClass === 'A' && general) {
+        if (classData?.car) {
+            recommendedCars = [classData.car];
+        } else if (selectedClass === 'A' && general) {
             recommendedCars = [general.car, ...(MECHANIC_ALTERNATE_CARS[selectedTrack] || [])];
-            recordCars.slice(0, 2).forEach(entry => recommendedCars.push(entry.name));
         } else if (recordCars.length) {
             recommendedCars = recordCars.slice(0, 3).map(entry => entry.name);
         } else if (classData?.car) {
@@ -4632,7 +4633,7 @@ function buildMechanicPopup(body) {
         }
         recommendedCars = [...new Map(recommendedCars.filter(Boolean).map(name => [name.toLowerCase(), name])).values()];
 
-        const setup = selectedClass === 'A' ? general : classData?.setup;
+        const setup = classData?.setup || (selectedClass === 'A' && !classData ? general : null);
         const card = popEl('div', 'rslogMechanicCard');
         card.appendChild(popEl('div', 'rslogPopH', 'Recommended car(s)'));
         if (!recommendedCars.length) {
