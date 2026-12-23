@@ -3011,7 +3011,7 @@ function captureMechanicUpgradeEffects() {
             const effects = [];
             for (const property of item.querySelectorAll('.properties')) {
                 const labelNode = property.querySelector('.name');
-                const rawLabel = labelNode?.textContent?.replace(/^[+−-]?\\s*\\d+(?:\\.\\d+)?%\\s*/, '').trim() || '';
+                const rawLabel = labelNode?.textContent?.replace(/^[+−-]?\s*\d+(?:\.\d+)?%\s*/, '').trim() || '';
                 const newer = property.querySelector('.progressbar.progress-light-green, .progressbar.progress-red');
                 const older = property.querySelector('.progressbar.progress-light-gray');
                 const newWidth = parseFloat(newer?.style?.width || '');
