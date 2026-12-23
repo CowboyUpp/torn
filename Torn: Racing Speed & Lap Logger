@@ -1,10 +1,11 @@
 // ==UserScript==
-// @name         Torn: Racing Speed & Lap Logger (PDA Friendly)
+// @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.7.30-pda
-// @description  Touch-friendly PDA edition: responsive race controls, speed records, and lap records.
+// @version      2.15.3-pda
+// @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
-// @match        https://www.torn.com/*
+// @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
+// @match        https://www.torn.com/page.php?sid=racing*
 // @run-at       document-start
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -14,11 +15,13 @@
 // @grant        unsafeWindow
 // @connect      api.torn.com
 // @license      MIT
+// @downloadURL https://update.greasyfork.org/scripts/582091/Torn%3A%20Pitstop%20%E2%80%94%20Live%20Speed%2C%20Records%20%20Race%20Tools.user.js
+// @updateURL https://update.greasyfork.org/scripts/582091/Torn%3A%20Pitstop%20%E2%80%94%20Live%20Speed%2C%20Records%20%20Race%20Tools.meta.js
 // ==/UserScript==
 
 'use strict';
 
-const SCRIPT_VERSION = '2.7.30-pda';
+const SCRIPT_VERSION = '2.15.3-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -132,6 +135,53 @@ function tornAjax(callback) {
     queued.forEach(data => racingResponseHandler(data));
 }
 
+// ─── Racing navigation capture (feeds the car selector) ────────────────────────
+// Torn changes racing pages via AJAX, so the URL rarely reflects the join/change-car
+// step. Remember the tab/section/id parameters of the latest racing request instead.
+let racingNav = {};
+
+function parseRacingParams(url, body) {
+    const out = {};
+    try { new URL(String(url || ''), location.origin).searchParams.forEach((v, k) => { out[k] = v; }); } catch (_) { /* ignore */ }
+    if (typeof body === 'string' && body.includes('=')) {
+        try { new URLSearchParams(body).forEach((v, k) => { if (!(k in out)) out[k] = v; }); } catch (_) { /* ignore */ }
+    }
+    return out;
+}
+
+function noteRacingNav(url, body) {
+    const p = parseRacingParams(url, body);
+    if (p.sid && p.sid !== 'racing') return;
+    const carSteps = ['changeRacingCar', 'chooseRacingCar', 'createCustomRace'];
+    if (!p.tab && !carSteps.includes(p.section)) return;
+    racingNav = p.tab ? p : { ...racingNav, ...p };
+}
+
+function installRacingNavCapture() {
+    try {
+        const XHR = pageWindow.XMLHttpRequest;
+        if (!XHR?.prototype?.open || XHR.prototype.__rslogNavInstalled) return;
+        Object.defineProperty(XHR.prototype, '__rslogNavInstalled', { value: true });
+        const nativeOpen = XHR.prototype.open;
+        const nativeSend = XHR.prototype.send;
+        XHR.prototype.open = function (method, url, ...rest) {
+            this.__rslogUrl = String(url || '');
+            return nativeOpen.call(this, method, url, ...rest);
+        };
+        XHR.prototype.send = function (body) {
+            const url = this.__rslogUrl || '';
+            if (/page\.php/.test(url)) {
+                try { noteRacingNav(url, body); } catch (_) { /* never break Torn's request */ }
+            }
+            return nativeSend.apply(this, arguments);
+        };
+    } catch (error) {
+        console.debug('[Racing Logger] Could not install navigation capture.', error);
+    }
+}
+
+installRacingNavCapture();
+
 installNativeRaceCapture();
 
 // ─── Config ────────────────────────────────────────────────────────────────────
@@ -144,6 +194,7 @@ const SETTING_SPEED_OPEN = 'rslog_speed_panel_open';
 const SETTING_LAP_OPEN = 'rslog_lap_panel_open';
 const SETTING_LOBBY_OPEN = 'rslog_lobby_panel_open';
 const SETTING_LIVE_MODE = 'rslog_live_speed_mode';
+const SETTING_FIREWORKS = 'rslog_fireworks_enabled';
 const RACING_SKILL_LEVEL_KEY = 'rslog_racing_skill_level';
 const RACING_SKILL_GAIN_KEY = 'rslog_last_racing_skill_gain';
 const RACING_SKILL_RACE_KEY = 'rslog_last_racing_skill_race';
@@ -220,7 +271,22 @@ const WARP_MESSAGES = [
     ,'Warp core temperature nominal. Driver confidence critically unstable.'
     ,'Anti-gravity installed. Traction has submitted a formal complaint.'
     ,'The upgrade passed every simulation except the one involving your driving.'
-    ,'Emergency shutdown: the onboard computer discovered your repair bill.'
+    ,'Emergency shutdown: the onboard computer discovered your repair bill.',
+    'Warp drive installed. Your first destination: the hospital. Route accepted.',
+    'Tachyon field engaged. You have already finished the race. Torn has not.',
+    'The mechanic added a second gear stick. Neither of them does anything.',
+    'Warp permit approved. Terms: you must wave at every speed camera.',
+    'Hyperspace detour through the dump. Your car now smells like victory and regret.',
+    'The pit crew fitted a warp drive and a cup holder. Only one of them works.',
+    'Warp core stable. Driver ego critically overcharged.',
+    'Installation complete. Side effects may include arriving before you left.',
+    'The warp drive requires a blood sacrifice. The mechanic accepted a donut instead.',
+    'Faster-than-light travel unlocked. Your reaction time remains firmly in the past.',
+    'Warp signature detected by the traffic police. Fine issued in three time zones.',
+    'The drive folded space. Your garage is now slightly inside itself.',
+    'Mechanic note: if the car disappears, that is the feature working.',
+    'Warp factor locked at “optimistic”. Actual speed unchanged.',
+    'The upgrade cost one kidney and a promise to stop watching sci-fi at 3 a.m.'
 ];
 let lastSampleAt    = 0;
 let lastSampleTrack = '';
@@ -539,8 +605,8 @@ GM_addStyle(`
     #rslogLiveModeBtn:hover { color: #fff200; border-color: #777; }
     #rslogRaceToolbar { display: flex; align-items: center; gap: 5px; min-height: 25px; margin-bottom: 6px; padding: 3px 7px; box-sizing: border-box; border: 1px solid #333; border-radius: 5px; background: repeating-linear-gradient(90deg,#242424,#242424 2px,#2e2e2e 0,#2e2e2e 4px); color: #ccc; font-family: "Courier New", Courier, monospace; font-size: 10px; }
     #rslogToolbarLiveWrap, #rslogToolbarTopWrap, #rslogToolbarSkillWrap { white-space: nowrap; }
-    #rslogToolbarSpeed { color: #fff200; font-weight: bold; }
-    #rslogToolbarTop { color: #ff9900; font-weight: bold; }
+    #rslogToolbarSpeed { color: #fff200; font-weight: bold; display: inline-block; width: 10.4ch; text-align: left; font-variant-numeric: tabular-nums; }
+    #rslogToolbarTop { color: #ff9900; font-weight: bold; display: inline-block; width: 10.4ch; font-variant-numeric: tabular-nums; }
     #rslogToolbarSkill { color: #00ff88; font-weight: bold; }
     #rslogParticipantRsBtn { padding: 2px 6px; border: 1px solid #555; border-radius: 9px; background: #171717; color: #888; font-family: inherit; font-size: 9px; line-height: 14px; white-space: nowrap; cursor: pointer; }
     #rslogParticipantRsBtn:hover { color: #fff; border-color: #ba78ef; }
@@ -565,35 +631,6 @@ GM_addStyle(`
     #rslogWarpModal .rslogWarpMessage { min-height: 48px; margin: 0 4px 16px; color: #eee; font-size: 12px; line-height: 1.55; }
     #rslogWarpModal .rslogWarpClose { padding: 5px 13px; border: 1px solid #8d4ec2; border-radius: 10px; background: #17131e; color: #e6b6ff; font-family: inherit; font-size: 10px; cursor: pointer; }
     #rslogWarpModal .rslogWarpClose:hover { color: #fff; border-color: #dd8cff; }
-    #rslogRsModal { position: fixed; inset: 0; z-index: 1000001; display: none; align-items: center; justify-content: center; font-family: "Courier New", Courier, monospace; }
-    #rslogRsModal.rslogRsOpen { display: flex; }
-    #rslogRsModal .rslogRsBackdrop { position: absolute; inset: 0; background: rgba(0,0,0,.72); }
-    #rslogRsModal .rslogRsPanel { position: relative; width: min(460px, calc(100vw - 32px)); padding: 18px; box-sizing: border-box; border: 1px solid #76548f; border-radius: 9px; background: radial-gradient(circle at top,#21172b 0,#151419 58%,#101010 100%); color: #ddd; box-shadow: 0 0 24px rgba(161,86,212,.3); }
-    #rslogRsModal .rslogRsTitle { color: #e6b6ff; font-size: 16px; font-weight: bold; letter-spacing: .5px; }
-    #rslogRsModal .rslogRsIntro { margin: 6px 0 14px; color: #999; font-size: 10px; line-height: 1.45; }
-    #rslogRsModal .rslogRsToggleRow { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; padding: 9px 10px; border: 1px solid #333; border-radius: 6px; background: #151515; font-size: 11px; }
-    #rslogRsModal .rslogRsSwitch { position: relative; width: 34px; height: 18px; }
-    #rslogRsModal .rslogRsSwitch input { position: absolute; opacity: 0; pointer-events: none; }
-    #rslogRsModal .rslogRsSlider { position: absolute; inset: 0; border-radius: 10px; background: #444; cursor: pointer; transition: .18s ease; }
-    #rslogRsModal .rslogRsSlider::before { content: ''; position: absolute; width: 14px; height: 14px; top: 2px; left: 2px; border-radius: 50%; background: #aaa; transition: .18s ease; }
-    #rslogRsModal .rslogRsSwitch input:checked + .rslogRsSlider { background: #17633f; box-shadow: 0 0 7px rgba(0,255,136,.25); }
-    #rslogRsModal .rslogRsSwitch input:checked + .rslogRsSlider::before { transform: translateX(16px); background: #00ff88; }
-    #rslogRsModal .rslogRsLabel { display: block; margin-bottom: 5px; color: #bbb; font-size: 10px; }
-    #rslogRsModal .rslogRsKeyRow { display: flex; gap: 5px; }
-    #rslogRsApiKeyInput { flex: 1; min-width: 0; padding: 7px 9px; box-sizing: border-box; border: 1px solid #444; border-radius: 5px; background: #0e0e0e; color: #eee; font-family: inherit; font-size: 11px; outline: none; }
-    #rslogRsApiKeyInput:focus { border-color: #b868ef; box-shadow: 0 0 5px rgba(184,104,239,.25); }
-    #rslogRsKeyReveal { width: 46px; border: 1px solid #444; border-radius: 5px; background: #191919; color: #aaa; font-family: inherit; font-size: 9px; cursor: pointer; }
-    #rslogRsKeyReveal:hover { color: #fff; border-color: #777; }
-    #rslogRsModal .rslogRsKeyHelp { margin-top: 6px; color: #777; font-size: 9px; }
-    #rslogRsModal .rslogRsKeyHelp a { color: #58c8ff; }
-    #rslogRsStatus { min-height: 16px; margin: 10px 0 4px; color: #888; font-size: 10px; }
-    #rslogRsStatus.rslogRsSuccess { color: #00ff88; }
-    #rslogRsStatus.rslogRsFailure { color: #ff7777; }
-    #rslogRsModal .rslogRsActions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
-    #rslogRsModal .rslogRsActions button { padding: 5px 9px; border: 1px solid #555; border-radius: 8px; background: #181818; color: #bbb; font-family: inherit; font-size: 9px; cursor: pointer; }
-    #rslogRsModal .rslogRsActions button:hover { color: #fff; border-color: #999; }
-    #rslogRsSaveBtn { color: #e6b6ff !important; border-color: #76548f !important; }
-    #rslogRsCloseBtn { margin-left: auto; }
     .rslogParticipantRs { display: inline-flex; align-items: center; justify-content: center; min-width: 43px; margin-left: 7px; padding: 1px 5px; box-sizing: border-box; border: 1px solid #70478b; border-radius: 8px; background: linear-gradient(90deg,#21152a,#11161b); font: bold 9px/13px "Courier New", Courier, monospace; vertical-align: middle; white-space: nowrap; box-shadow: inset 0 0 5px rgba(184,104,239,.13),0 0 4px rgba(184,104,239,.15); }
     .rslogParticipantRs .rslogRsBadgeLabel { color: #d9a6ff; }
     .rslogParticipantRs .rslogRsBadgeValue { margin-left: 4px; color: #fff200; font-size: 10px; }
@@ -707,11 +744,6 @@ GM_addStyle(`
     .rslogPdaMode .rslogClearBtn,
     .rslogPdaMode #rslogRaceToolbar button,
     .rslogPdaMode #rslogCsvModal button,
-    .rslogPdaMode #rslogRsModal button,
-    .rslogPdaMode #rslogWarpModal button {
-        min-height: 38px; box-sizing: border-box; padding: 8px 10px;
-        font-size: 11px; line-height: 18px; touch-action: manipulation;
-    }
     .rslogPdaMode .rslogToggle {
         display: inline-flex; align-items: center; justify-content: center;
         border: 1px solid #555; border-radius: 5px; background: #191919;
@@ -765,11 +797,7 @@ GM_addStyle(`
     .rslogPdaMode #rslogLobbyClearBtn { grid-column: 1 / -1; }
 
     .rslogPdaMode #rslogCsvModal .rslogCsvPanel,
-    .rslogPdaMode #rslogRsModal .rslogRsPanel,
-    .rslogPdaMode #rslogWarpModal .rslogWarpPanel {
-        width: auto; max-width: none; left: max(6px, env(safe-area-inset-left));
-        right: max(6px, env(safe-area-inset-right)); box-sizing: border-box;
-    }
+    .rslogPdaMode
     .rslogPdaMode #rslogCsvModal .rslogCsvPanel {
         top: max(6px, env(safe-area-inset-top)); bottom: max(6px, env(safe-area-inset-bottom));
     }
@@ -777,22 +805,249 @@ GM_addStyle(`
     .rslogPdaMode #rslogCsvModal .rslogCsvActions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 8px; }
     .rslogPdaMode #rslogCsvModal .rslogCsvActions button { margin: 0; padding: 7px 4px; }
     .rslogPdaMode #rslogCsvModal .rslogCsvBody { margin: 8px; padding: 8px; font-size: 12px; }
-    .rslogPdaMode #rslogRsModal .rslogRsPanel,
-    .rslogPdaMode #rslogWarpModal .rslogWarpPanel { max-height: calc(100vh - 12px); overflow-y: auto; }
-    .rslogPdaMode #rslogRsModal .rslogRsKeyRow { align-items: stretch; }
-    .rslogPdaMode #rslogRsApiKeyInput { min-height: 42px; font-size: 16px; }
-    .rslogPdaMode #rslogRsKeyReveal { width: 60px; }
+    .rslogPdaMode
+    .rslogPdaMode
+    .rslogPdaMode
+    .rslogPdaMode
     .rslogPdaMode .rslogInfoPopover {
         max-width: calc(100vw - 32px); box-sizing: border-box;
         padding: 12px; font-size: 12px; line-height: 1.5;
     }
-    .rslogPdaMode .rslogFinalResult { display: block; margin: 2px 0 0; white-space: normal; font-size: 10px; }
+    .rslogPdaMode #leaderBoard li.name { display: flex; align-items: center; gap: 4px; min-width: 0; }
+    .rslogPdaMode #leaderBoard li.name > a,
+    .rslogPdaMode #leaderBoard li.name > span:not(.rslogParticipantRs):not(.rslogFinalResult) { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .rslogPdaMode .rslogFinalResult { display: inline-flex; flex: 0 0 auto; margin-left: 0; white-space: nowrap; font-size: 10px; }
+    .rslogPdaMode .rslogParticipantRs { flex: 0 0 auto; margin-left: 4px; }
     /* Make the local driver's row unmistakable during a live race. */
+    #rslogBoardExpand {
+        position: absolute; top: 50%; right: 46px; transform: translateY(-50%);
+        z-index: 2; padding: 0 7px; height: 16px; line-height: 14px;
+        border: 1px solid #555; border-radius: 8px; background: #1a1a1a; color: #ccc;
+        font: bold 11px/14px "Courier New", Courier, monospace; cursor: pointer;
+    }
+    #rslogBoardExpand:hover { color: #fff; border-color: #888; }
+    html.rslogPdaMode #rslogBoardExpand { display: none; }
+    .title-black.top-round { position: relative; }
+    html.rslogBoardAll #drivers-scrollbar,
+    html.rslogBoardAll #drivers-scrollbar > .viewport {
+        max-height: none !important; height: auto !important; overflow: visible !important;
+    }
     #leaderBoard > .rslogOwnCarRow {
         background: linear-gradient(90deg, rgba(255, 210, 0, .30), rgba(255, 210, 0, .12)) !important;
         box-shadow: inset 4px 0 0 #ffe600, inset 0 0 0 1px rgba(255, 230, 0, .55);
     }
 
+
+    /* ── Race Tools: car selector ───────────────────────────────────────────── */
+    .rslogCarSelBox { margin: 8px 0; padding: 8px 10px; box-sizing: border-box; border: 1px solid #3e5f2a; border-radius: 6px; background: linear-gradient(135deg, #121a0e, #181818); font-family: "Courier New", Courier, monospace; font-size: 11px; color: #ccc; cursor: default; }
+    .rslogCarSelBox a.rslogPreferredCar { display: block; margin: 0 0 4px; padding: 8px 10px; border-radius: 5px; background: #1d2a12; border: 1px solid #6e8820; color: #c7ee5a !important; font-weight: bold; text-decoration: none; touch-action: manipulation; }
+    .rslogCarSelBox a.rslogPreferredCar:hover { background: #26381a; color: #fff !important; }
+    .rslogCarSelMeta { margin: 2px 0 4px; color: #999; font-size: 10px; line-height: 1.4; }
+    .rslogToolsGear { display: inline-block; margin-top: 2px; color: #58c8ff; font-size: 10px; text-decoration: underline; cursor: pointer; user-select: none; }
+    .rslogToolsGear:hover { color: #fff; }
+    .rslogCarSelected { cursor: pointer; margin-top: 5px; }
+    .rslogCarSelected .title-black:has(+ .enlist:last-child) { justify-content: space-between; align-items: center; padding-right: 10px; display: flex; }
+    .rslogCarSelected:not(.rslogCarShown) .title-black:has(+ .enlist:last-child) { border-radius: 5px; }
+    .rslogCarSelected:not(.rslogCarShown) .enlist:not(:has(.enlisted-btn-wrap)) { display: none; }
+
+    /* ── Race Tools: race filter ────────────────────────────────────────────── */
+    .rslogRaceHidden { display: none !important; }
+    #rslogRaceFilter { margin: 6px 0 10px; border: 1px solid #333; border-radius: 6px; background: linear-gradient(135deg, #111, #1a1a1a); color: #ccc; font-family: "Courier New", Courier, monospace; font-size: 11px; overflow: hidden; }
+    #rslogRfHead { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: repeating-linear-gradient(90deg, #242424, #242424 2px, #2e2e2e 0, #2e2e2e 4px); cursor: pointer; user-select: none; }
+    #rslogRfHead .rslogRfTitle { color: #fff; font-weight: bold; letter-spacing: 1px; margin-right: auto; }
+    #rslogRfStats { color: #aaa; font-size: 10px; white-space: nowrap; }
+    #rslogRfCaret { color: #aaa; min-width: 12px; text-align: center; }
+    #rslogRfHead button, #rslogRfBody button { padding: 3px 8px; border: 1px solid #555; border-radius: 9px; background: #171717; color: #bbb; font-family: inherit; font-size: 10px; cursor: pointer; touch-action: manipulation; }
+    #rslogRfHead button:hover, #rslogRfBody button:hover { color: #fff; border-color: #999; }
+    #rslogRfFunnel { color: #888 !important; }
+    #rslogRfFunnel.rslogRfOn { color: #00ff88 !important; border-color: #17633f !important; }
+    #rslogRfBody { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 8px; }
+    .rslogRfGroup { display: flex; flex-direction: column; gap: 4px; }
+    .rslogRfGroup > strong { color: #ff9900; font-size: 10px; text-transform: uppercase; letter-spacing: .5px; }
+    .rslogRfGroup small { color: #777; text-transform: none; font-weight: normal; }
+    .rslogRfWrap { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+    .rslogRfCheck { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; }
+    .rslogRfRange { display: flex; align-items: center; gap: 6px; }
+    #rslogRaceFilter input[type=number], #rslogRaceFilter input[type=text], #rslogRaceFilter select { box-sizing: border-box; padding: 4px 6px; border: 1px solid #444; border-radius: 4px; background: #0e0e0e; color: #eee; font-family: inherit; font-size: 12px; }
+    #rslogRaceFilter input[type=number] { width: 64px; }
+    #rslogRaceFilter input[type=text] { width: 100%; max-width: 260px; }
+
+    /* ── Race Tools: settings modal ─────────────────────────────────────────── */
+
+    .rslogPdaMode #rslogRfHead button, .rslogPdaMode #rslogRfBody button,
+    .rslogPdaMode #rslogRaceFilter input[type=number] { width: 78px; min-height: 38px; font-size: 16px; }
+    .rslogPdaMode #rslogRaceFilter input[type=text], .rslogPdaMode #rslogRaceFilter select { min-height: 38px; font-size: 16px; }
+    .rslogPdaMode .rslogRfCheck { min-height: 32px; font-size: 12px; }
+    .rslogPdaMode .rslogRfCheck input { width: 18px; height: 18px; }
+    .rslogPdaMode .rslogToolsGear { padding: 8px 0; font-size: 12px; }
+    .rslogPdaMode .rslogCarSelBox a.rslogPreferredCar { padding: 12px; font-size: 12px; }
+
+    /* ── Race Tools: garage-style cards ─────────────────────────────────────── */
+    .rslogCarSelNote { margin-bottom: 6px; color: #c7ee5a; font-size: 11px; font-weight: bold; }
+    .rslogGarageGrid { display: flex; flex-wrap: wrap; gap: 7px; }
+    .rslogGarageCard { position: relative; display: block; width: 148px; flex: 0 0 148px; box-sizing: border-box; padding: 6px 8px 8px; background: #1a1a1a; border: 1px solid #242424; border-radius: 6px; cursor: pointer; text-decoration: none; color: #ccc !important; user-select: none; touch-action: manipulation; transition: border-color .1s, background .1s; }
+    .rslogGarageCard:hover { border-color: #6e8820; background: #1c2214; }
+    .rslogGarageBadge { position: absolute; top: 4px; right: 5px; font-size: 9px; font-weight: bold; padding: 1px 4px; border-radius: 3px; border: 1px solid; }
+    .rslogGarageStar { position: absolute; top: 3px; left: 5px; color: #ffd700; font-size: 12px; line-height: 1; }
+    .rslogGarageModel { margin: 1px 16px 0; font-size: 9px; color: #888; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rslogGarageImg { display: block; width: 100%; height: 44px; margin: 3px 0 2px; object-fit: contain; }
+    .rslogGarageNick { min-height: 15px; margin: 1px 0; font-size: 11px; font-weight: bold; color: #ddd; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rslogGarageStats { display: grid; grid-template-columns: auto 1fr; gap: 1px 4px; margin-top: 3px; font-size: 10px; }
+    .rslogGarageLbl { color: #999; white-space: nowrap; }
+    .rslogGarageVal { color: #aaa; font-weight: bold; text-align: right; }
+    .rslogGarageVal.hl { color: #ffd700; }
+    .rslogGarageBarRow { display: flex; align-items: center; gap: 4px; }
+    .rslogGarageBarRow .rslogGarageVal { min-width: 24px; }
+    .rslogGarageBar { flex: 1; height: 4px; background: #262626; border-radius: 2px; overflow: hidden; position: relative; }
+    .rslogGarageBar > div { height: 100%; border-radius: 2px; }
+    .rslogPdaMode .rslogGarageCard { width: calc(50% - 4px); flex: 0 0 calc(50% - 4px); }
+
+
+    #rslogRfHelp { color: #58c8ff !important; border-color: #3e6b83 !important; }
+
+    #rslogRfHelp { color: #58c8ff !important; border-color: #3e6b83 !important; }
+
+
+
+    /* ── Header bar ─────────────────────────────────────────────────────────── */
+
+    /* ── Popups ─────────────────────────────────────────────────────────────── */
+    .rslogGarageStatic { cursor: default; }
+    .rslogGarageStatic:hover { border-color: #242424; background: #1a1a1a; }
+
+
+    /* ── Light theme: our dark UI is inverted (hue kept) so it follows Torn's light mode ── */
+    html.rslogLight :is(#rslogWrapper, #rslogRaceFilter, .rslogCarSelBox, .rslogWarpPanel, .rslogRsPanel, .rslogCsvPanel, .rslogInfoPopover) { filter: invert(1) hue-rotate(180deg); }
+    html.rslogLight :is(#rslogWrapper, .rslogCarSelBox) img { filter: invert(1) hue-rotate(180deg); }
+
+    html.rslogHideRaceDetails #racingdetails { display: none !important; }
+
+
+    /* ── Header icons: plain outline icons, no button background (like Torn's own page header icons) ── */
+    #rslogHeaderBar { display: inline-flex; align-items: center; align-self: center; gap: 4px; margin: 0; padding: 0 4px; flex-wrap: nowrap; vertical-align: middle; line-height: 0; }
+    .rslogFreeSpaceHost { display: flex !important; align-items: center; justify-content: flex-start; align-self: stretch; }
+    .rslogHdrBtn { display: inline-flex; align-items: center; justify-content: center; width: auto; height: auto; min-width: 0; margin: 0; padding: 5px; border: 0; border-radius: 0; background: none; box-shadow: none; line-height: 0; color: #777; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+    .rslogHdrBtn svg { display: block; width: 14px; height: 14px; }
+    .rslogHdrBtn:hover, .rslogHdrBtn.rslogHdrOn { color: #222; background: none; }
+    body.dark-mode .rslogHdrBtn { color: #999; }
+    body.dark-mode .rslogHdrBtn:hover, body.dark-mode .rslogHdrBtn.rslogHdrOn { color: #fff; }
+    .rslogPdaMode #rslogHeaderBar { gap: 2px; }
+    .rslogPdaMode .rslogHdrBtn { padding: 9px; }
+
+    /* ── The logger box over the race map is not shown (the logger keeps running; the race toolbar has the live data) ── */
+    #rslogWrapper { display: none !important; }
+
+    /* ── Car cards stay dark in every theme (counter-invert inside inverted light-mode panels) ── */
+    html.rslogLight .rslogCarSelBox .rslogGarageCard { filter: invert(1) hue-rotate(180deg); }
+    html.rslogLight .rslogCarSelBox .rslogGarageCard img { filter: none !important; }
+
+
+    /* ── Popups: styled after the Crime Chain Tracker popover (Torn's own font, neutral palette) ── */
+    .rslogPopup { --pp-bg: #1e1e1e; --pp-border: rgba(255,255,255,0.15); --pp-color: #ccc; --pp-input-bg: rgba(255,255,255,0.06); --pp-input-border: rgba(255,255,255,0.15); --pp-input-focus: rgba(255,255,255,0.4); --pp-btn-bg: rgba(255,255,255,0.08); --pp-btn-border: rgba(255,255,255,0.18); --pp-btn-hover: rgba(255,255,255,0.16); --pp-ok: #00ff66; --pp-fail: #ff4444; --pp-warn: #ffaa00; --pp-info: #38bdf8; position: fixed; inset: 0; z-index: 1000003; display: none; align-items: center; justify-content: center; font-family: inherit; font-size: 12px; }
+    html.rslogLight .rslogPopup { --pp-bg: #ffffff; --pp-border: rgba(0,0,0,0.15); --pp-color: #222; --pp-input-bg: rgba(0,0,0,0.04); --pp-input-border: rgba(0,0,0,0.18); --pp-input-focus: rgba(0,0,0,0.45); --pp-btn-bg: rgba(0,0,0,0.06); --pp-btn-border: rgba(0,0,0,0.18); --pp-btn-hover: rgba(0,0,0,0.13); --pp-ok: #16a34a; --pp-fail: #dc2626; --pp-warn: #d97706; --pp-info: #0369a1; }
+    .rslogPopup.rslogPopOpen { display: flex; }
+    .rslogPopBackdrop { position: absolute; inset: 0; background: rgba(0,0,0,0.45); }
+    .rslogPopPanel { position: relative; display: flex; flex-direction: column; width: min(400px, calc(100vw - 12px)); max-height: min(82vh, 720px); box-sizing: border-box; border: 1px solid var(--pp-border); border-radius: 8px; background: var(--pp-bg); color: var(--pp-color); box-shadow: 0 6px 20px rgba(0,0,0,0.5); overflow: hidden; }
+    .rslogPopHead { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid rgba(128,128,128,0.25); }
+    .rslogPopTitle { font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
+    .rslogPopClose { padding: 3px 6px; border: 0; border-radius: 4px; background: none; color: inherit; font-family: inherit; font-size: 12px; line-height: 1; cursor: pointer; opacity: 0.45; transition: opacity 0.15s, background 0.15s; }
+    .rslogPopClose:hover { opacity: 0.8; }
+    .rslogPopBody { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; overflow-y: auto; font-size: 12px; line-height: 1.4; -webkit-overflow-scrolling: touch; }
+    .rslogPopBody > * { margin-top: 0; margin-bottom: 0; }
+    .rslogPopStatus { min-height: 16px; padding: 0 12px 8px; font-size: 11px; opacity: 0.8; }
+    .rslogPopStatus.rslogPopOk { color: var(--pp-ok); opacity: 1; }
+    .rslogPopStatus.rslogPopFail { color: var(--pp-fail); opacity: 1; }
+    .rslogPopOkText { color: var(--pp-ok); }
+    .rslogPopFailText { color: var(--pp-fail); }
+    .rslogPopH { margin-top: 4px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; opacity: 0.5; }
+    .rslogPopHint { font-size: 10px; line-height: 1.4; opacity: 0.55; }
+    .rslogPopRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; }
+    .rslogPopBar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .rslogPopActions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .rslogPopBtn { display: inline-flex; align-items: center; padding: 4px 9px; border: 1px solid var(--pp-btn-border); border-radius: 5px; background: var(--pp-btn-bg); color: var(--pp-color); font-family: inherit; font-size: 11px; white-space: nowrap; cursor: pointer; transition: background 0.15s; touch-action: manipulation; }
+    .rslogPopBtn:hover { background: var(--pp-btn-hover); }
+    .rslogPopBtn:disabled { opacity: 0.55; cursor: default; }
+    .rslogPopBtn.rslogPopPrimary { font-weight: 600; background: var(--pp-btn-hover); }
+    .rslogPopKeyRow { display: flex; align-items: center; gap: 6px; }
+    .rslogPopKeyRow input { flex: 1; min-width: 0; box-sizing: border-box; padding: 4px 7px; border: 1px solid var(--pp-input-border); border-radius: 5px; outline: none; background: var(--pp-input-bg); color: var(--pp-color); font-family: inherit; font-size: 12px; }
+    .rslogPopKeyRow input:focus, .rslogPopup select:focus { border-color: var(--pp-input-focus); }
+    .rslogPopup select { padding: 4px 7px; border: 1px solid var(--pp-input-border); border-radius: 5px; outline: none; background: var(--pp-input-bg); color: var(--pp-color); font-family: inherit; font-size: 12px; }
+    .rslogPopup select option { background: var(--pp-bg); color: var(--pp-color); }
+    .rslogSeg { display: inline-flex; flex-wrap: wrap; align-self: flex-start; overflow: hidden; border: 1px solid var(--pp-btn-border); border-radius: 5px; }
+    .rslogSegBtn { padding: 4px 10px; border: 0; border-right: 1px solid var(--pp-btn-border); background: transparent; color: inherit; font-family: inherit; font-size: 11px; opacity: 0.6; cursor: pointer; transition: background 0.15s, opacity 0.15s; touch-action: manipulation; }
+    .rslogSegBtn:last-child { border-right: 0; }
+    .rslogSegBtn:hover { background: var(--pp-btn-bg); opacity: 0.9; }
+    .rslogSegBtn.rslogSegOn { background: var(--pp-btn-hover); opacity: 1; font-weight: 600; }
+    .rslogPopSwitch { position: relative; flex: 0 0 auto; width: 32px; height: 18px; }
+    .rslogPopSwitch input { position: absolute; opacity: 0; pointer-events: none; }
+    .rslogPopSlider { position: absolute; inset: 0; border-radius: 10px; background: rgba(128,128,128,0.45); cursor: pointer; transition: background 0.15s; }
+    .rslogPopSlider::before { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+    .rslogPopSwitch input:checked + .rslogPopSlider { background: var(--pp-ok); }
+    .rslogPopSwitch input:checked + .rslogPopSlider::before { transform: translateX(14px); }
+    .rslogPane { display: flex; flex-direction: column; gap: 8px; }
+    .rslogVerifyLine { margin: 2px 0; font-size: 11px; }
+    .rslogStatChips { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .rslogStatChip { padding: 6px; border: 1px solid var(--pp-btn-border); border-radius: 5px; background: var(--pp-btn-bg); text-align: center; }
+    .rslogStatChipVal { font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .rslogStatChipLbl { margin-top: 2px; font-size: 9px; text-transform: uppercase; letter-spacing: 0.07em; opacity: 0.5; }
+    .rslogStatTableWrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .rslogStatTable { width: 100%; min-width: 360px; border-collapse: collapse; font-size: 11px; }
+    .rslogStatTable th { padding: 4px 6px; border-bottom: 1px solid rgba(128,128,128,0.25); text-align: left; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.07em; opacity: 0.5; }
+    .rslogStatTable td { padding: 5px 6px; border-bottom: 1px solid rgba(128,128,128,0.2); font-variant-numeric: tabular-nums; }
+    .rslogStatTable td.rslogTopSpeed { color: var(--pp-warn); font-weight: 600; }
+    .rslogStatTable td.rslogBestLap { color: var(--pp-info); font-weight: 600; }
+    .rslogStatSub { font-size: 9px; font-weight: 400; opacity: 0.55; }
+    .rslogGuide { font-size: 12px; line-height: 1.45; }
+    .rslogGuide b { font-weight: 600; }
+    .rslogGuide ol, .rslogGuide ul { margin: 3px 0 10px; padding-left: 18px; }
+    .rslogGuide details.rslogQa { margin: 2px 0; padding-left: 8px; border-left: 2px solid rgba(128,128,128,0.35); }
+    .rslogGuide details.rslogQa summary { padding: 3px 0; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; opacity: 0.75; cursor: pointer; }
+    .rslogGuide details.rslogQa summary:hover { opacity: 1; }
+    .rslogGuide details.rslogQa p { margin: 2px 0 6px; font-size: 11px; opacity: 0.8; }
+    .rslogToolsDetails { padding: 2px 0; border-top: 1px solid rgba(128,128,128,0.25); }
+    .rslogToolsDetails summary { min-height: 18px; padding: 2px 0; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; line-height: 18px; opacity: 0.75; cursor: pointer; user-select: none; }
+    .rslogToolsDetails summary:hover { opacity: 1; }
+    .rslogToolsDetails .rslogToolsCarList { display: flex; flex-direction: column; gap: 3px; padding: 2px 0 6px 10px; }
+    .rslogToolsDetails label { display: flex; align-items: center; gap: 6px; font-size: 11px; cursor: pointer; }
+    .rslogGarageCard { font-family: Arial, Helvetica, sans-serif; }
+
+    .rslogPdaMode .rslogPopPanel { width: min(400px, calc(100vw - 12px)); max-height: calc(100vh - 12px); }
+    .rslogPdaMode .rslogPopBtn, .rslogPdaMode .rslogSegBtn { min-height: 38px; font-size: 12px; }
+    .rslogPdaMode .rslogPopClose { min-width: 38px; min-height: 38px; }
+    .rslogPdaMode .rslogPopKeyRow input, .rslogPdaMode .rslogPopup select { min-height: 40px; font-size: 16px; }
+    .rslogPdaMode .rslogStatChips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .rslogPdaMode .rslogToolsDetails summary { min-height: 34px; line-height: 34px; }
+    .rslogPdaMode .rslogToolsDetails label { min-height: 34px; font-size: 12px; }
+    .rslogPdaMode .rslogToolsDetails input { width: 18px; height: 18px; }
+
+    /* ── Statistics: accordion per track ───────────────────────────────────── */
+    .rslogTrackList { display: flex; flex-direction: column; gap: 5px; }
+    .rslogTrackItem { border: 1px solid var(--pp-btn-border); border-radius: 5px; background: var(--pp-btn-bg); overflow: hidden; }
+    .rslogTrackItem > summary { display: flex; align-items: center; gap: 8px; padding: 8px 9px; font-size: 12px; font-weight: 600; cursor: pointer; list-style: none; user-select: none; }
+    .rslogTrackItem > summary::-webkit-details-marker { display: none; }
+    .rslogTrackItem > summary::before { content: '▸'; display: inline-block; opacity: 0.5; transition: transform 0.15s; }
+    .rslogTrackItem[open] > summary::before { transform: rotate(90deg); }
+    .rslogTrackItem[open] > summary { border-bottom: 1px solid var(--pp-btn-border); background: var(--pp-btn-hover); }
+    .rslogTrackName { flex: 1; min-width: 0; }
+    .rslogTrackMeta { font-size: 10px; font-weight: 400; white-space: nowrap; opacity: 0.65; font-variant-numeric: tabular-nums; }
+    .rslogTrackEmpty { display: flex; justify-content: space-between; padding: 7px 9px; border: 1px dashed rgba(128,128,128,0.35); border-radius: 5px; font-size: 12px; opacity: 0.5; }
+    .rslogCarHead, .rslogCarRow { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr); gap: 6px; align-items: center; padding: 5px 9px; }
+    .rslogCarHead { font-size: 9px; text-transform: uppercase; letter-spacing: 0.07em; opacity: 0.5; }
+    .rslogCarRow { border-top: 1px solid rgba(128,128,128,0.2); font-size: 11px; }
+    .rslogCarCell { display: flex; align-items: center; gap: 5px; min-width: 0; }
+    .rslogCarCell img { flex: 0 0 auto; width: 34px; height: 17px; object-fit: contain; }
+    .rslogCarName { min-width: 0; font-size: 10px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; }
+    .rslogStatCell { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
+    .rslogStatValue { min-width: 0; }
+    .rslogVal { display: block; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .rslogValDate { display: block; font-size: 9px; font-weight: 400; opacity: 0.55; }
+    .rslogStatNone { opacity: 0.4; }
+    .rslogDelBtn { flex: 0 0 auto; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; font-size: 13px; line-height: 18px; opacity: 0.35; cursor: pointer; }
+    .rslogDelBtn:hover { opacity: 0.9; background: var(--pp-btn-hover); }
+    .rslogPdaMode .rslogDelBtn { width: 30px; height: 30px; line-height: 30px; font-size: 16px; }
+
+    .rslogValDiff { display: block; font-size: 9px; font-weight: 600; font-variant-numeric: tabular-nums; opacity: 0.7; cursor: help; }
+    .rslogPopRow .rslogPopHint { flex: 1; min-width: 0; opacity: 0.9; }
 `);
 
 // ─── UI Helpers ────────────────────────────────────────────────────────────────
@@ -875,7 +1130,9 @@ function updateRacingSkillFromResponse(data) {
 }
 
 function getParticipantRsApiKey() {
-    return String(GM_getValue(PARTICIPANT_RS_API_KEY, '') || '').trim();
+    // One shared key: the Torn PDA key, the key saved in the API key popup, or a legacy RS-only key.
+    return pdaApiKey() || String(GM_getValue(SETTING_CARSEL_KEY, '') || '').trim()
+        || String(GM_getValue(PARTICIPANT_RS_API_KEY, '') || '').trim();
 }
 
 function participantRsIsEnabled() {
@@ -953,8 +1210,8 @@ function updateParticipantRsButton() {
     button.classList.toggle('rslogRsEnabled', enabled && !participantRsLastError);
     button.classList.toggle('rslogRsError', enabled && !!participantRsLastError);
     button.title = participantRsLastError || (enabled
-        ? 'Participant racing skill is enabled. Click for settings.'
-        : 'Participant racing skill is disabled. Click for settings.');
+        ? 'Participant racing skill is enabled. Click to turn it off.'
+        : 'Participant racing skill is disabled. Click to turn it on.');
 }
 
 function removeParticipantRsBadges() {
@@ -1213,111 +1470,13 @@ function closeParticipantRsModal() {
     }
 }
 
-function ensureParticipantRsModal() {
-    if (document.getElementById('rslogRsModal')) return;
-    document.body.insertAdjacentHTML('beforeend', `
-        <div id="rslogRsModal" role="dialog" aria-modal="true" aria-labelledby="rslogRsModalTitle">
-            <div class="rslogRsBackdrop"></div>
-            <div class="rslogRsPanel">
-                <div id="rslogRsModalTitle" class="rslogRsTitle">Participant Racing Skill</div>
-                <div class="rslogRsIntro">Show a cached whole-number RS badge beside every racer. A dedicated Public Torn API key is sufficient.</div>
-                <div class="rslogRsToggleRow">
-                    <span>Show participant RS</span>
-                    <label class="rslogRsSwitch">
-                        <input id="rslogRsEnabledInput" type="checkbox">
-                        <span class="rslogRsSlider"></span>
-                    </label>
-                </div>
-                <label class="rslogRsLabel" for="rslogRsApiKeyInput">Public API key</label>
-                <div class="rslogRsKeyRow">
-                    <input id="rslogRsApiKeyInput" type="password" maxlength="64" autocomplete="off" spellcheck="false" placeholder="Enter a dedicated Public key">
-                    <button id="rslogRsKeyReveal" type="button">Show</button>
-                </div>
-                <div class="rslogRsKeyHelp">Stored locally by your userscript manager. <a href="https://www.torn.com/preferences.php#tab=api" target="_blank" rel="noopener">Create or manage API keys</a></div>
-                <div id="rslogRsStatus"></div>
-                <div class="rslogRsActions">
-                    <button id="rslogRsSaveBtn" type="button">Validate &amp; Save</button>
-                    <button id="rslogRsClearKeyBtn" type="button">Clear key</button>
-                    <button id="rslogRsClearCacheBtn" type="button">Clear RS cache</button>
-                    <button id="rslogRsCloseBtn" type="button">Close</button>
-                </div>
-            </div>
-        </div>
-    `);
-
-    const modal = document.getElementById('rslogRsModal');
-    const input = document.getElementById('rslogRsApiKeyInput');
-    document.getElementById('rslogRsKeyReveal').addEventListener('click', event => {
-        input.type = input.type === 'password' ? 'text' : 'password';
-        event.currentTarget.textContent = input.type === 'password' ? 'Show' : 'Hide';
-    });
-    document.getElementById('rslogRsSaveBtn').addEventListener('click', async event => {
-        const button = event.currentTarget;
-        const apiKey = input.value.trim();
-        if (apiKey.length < 8) {
-            setParticipantRsModalStatus('Enter a valid Public Torn API key.', 'failure');
-            input.focus();
-            return;
-        }
-        button.disabled = true;
-        setParticipantRsModalStatus('Validating key with Torn…');
-        try {
-            await requestParticipantRacingSkill(null, apiKey);
-            GM_setValue(PARTICIPANT_RS_API_KEY, apiKey);
-            GM_setValue(PARTICIPANT_RS_ENABLED_KEY, document.getElementById('rslogRsEnabledInput').checked);
-            participantRsGeneration += 1;
-            participantRsLastError = '';
-            clearParticipantRsQueue();
-            setParticipantRsModalStatus('Public key verified. Cache lifetime: 24 hours.', 'success');
-            updateParticipantRsButton();
-            paintParticipantRsBadges();
-        } catch (error) {
-            setParticipantRsModalStatus(error.message || 'The key could not be validated.', 'failure');
-        } finally {
-            button.disabled = false;
-        }
-    });
-    document.getElementById('rslogRsClearKeyBtn').addEventListener('click', () => {
-        GM_setValue(PARTICIPANT_RS_API_KEY, '');
-        GM_setValue(PARTICIPANT_RS_ENABLED_KEY, false);
-        participantRsGeneration += 1;
-        input.value = '';
-        document.getElementById('rslogRsEnabledInput').checked = false;
-        participantRsLastError = '';
-        clearParticipantRsQueue();
-        removeParticipantRsBadges();
-        updateParticipantRsButton();
-        setParticipantRsModalStatus('API key removed. Cached RS values were preserved.', 'success');
-    });
-    document.getElementById('rslogRsClearCacheBtn').addEventListener('click', () => {
-        participantRsCache.clear();
-        participantRsGeneration += 1;
-        GM_setValue(PARTICIPANT_RS_CACHE_KEY, {});
-        participantRsFailedUntil.clear();
-        removeParticipantRsBadges();
-        setParticipantRsModalStatus('The participant RS cache was cleared.', 'success');
-        paintParticipantRsBadges();
-    });
-    document.getElementById('rslogRsCloseBtn').addEventListener('click', closeParticipantRsModal);
-    modal.querySelector('.rslogRsBackdrop').addEventListener('click', closeParticipantRsModal);
-    modal.addEventListener('keydown', event => {
-        if (event.key === 'Escape') closeParticipantRsModal();
-    });
-}
-
 function showParticipantRsModal() {
-    ensureParticipantRsModal();
-    const modal = document.getElementById('rslogRsModal');
-    const input = document.getElementById('rslogRsApiKeyInput');
-    input.type = 'password';
-    input.value = getParticipantRsApiKey();
-    document.getElementById('rslogRsKeyReveal').textContent = 'Show';
-    document.getElementById('rslogRsEnabledInput').checked = getBooleanSetting(PARTICIPANT_RS_ENABLED_KEY, false);
-    loadParticipantRsCache();
-    setParticipantRsModalStatus(participantRsLastError
-        || `${participantRsCache.size} cached racer${participantRsCache.size === 1 ? '' : 's'} · expires after 24 hours`, participantRsLastError ? 'failure' : '');
-    modal.classList.add('rslogRsOpen');
-    input.focus();
+    if (!getParticipantRsApiKey()) {
+        openPopup('settings');
+        setToolsStatus('Add your API key to show racing skill badges.', 'failure');
+        return;
+    }
+    setParticipantRsEnabled(!getBooleanSetting(PARTICIPANT_RS_ENABLED_KEY, false));
 }
 
 function injectRaceToolbar() {
@@ -1880,15 +2039,42 @@ function downloadLapCsv() {
 }
 
 // ─── Firework ──────────────────────────────────────────────────────────────────
-function launchFirework() {
+
+function showRecordToast(message) {
+    let toast = document.getElementById('rslogRecordToast');
+    if (!toast) {
+        toast = document.createElement('div');
+        toast.id = 'rslogRecordToast';
+        Object.assign(toast.style, {
+            position: 'fixed', top: '18%', left: '50%', transform: 'translateX(-50%)',
+            zIndex: '1000002', padding: '10px 18px', borderRadius: '8px',
+            background: 'rgba(0,0,0,.82)', color: '#00ff88', font: 'bold 20px/1.2 "Courier New", monospace',
+            letterSpacing: '1px', textShadow: '0 0 10px #00ff88', pointerEvents: 'none',
+            opacity: '0', transition: 'opacity .2s'
+        });
+        document.body.appendChild(toast);
+    }
+    toast.textContent = message;
+    toast.style.opacity = '1';
+    clearTimeout(toast._hide);
+    toast._hide = setTimeout(() => { toast.style.opacity = '0'; }, 2200);
+}
+
+function launchFirework(kind = 'speed') {
     // Canvas fireworks are expensive in mobile WebViews and can cover Torn's
     // race controls, so the PDA edition keeps the record banner only.
+    if (!getBooleanSetting(SETTING_FIREWORKS, true)) return;
     if (document.documentElement.classList.contains('rslogPdaMode')) return;
-    const el = document.getElementById('rslogNewRecord');
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top  + rect.height / 2;
+    showRecordToast(kind === 'lap' ? 'LAP RECORD!' : 'SPEED RECORD!');
+    // The NEW RECORD banner lives in the hidden logger box, so burst from the race toolbar instead.
+    let cx = window.innerWidth / 2;
+    let cy = window.innerHeight / 3;
+    const anchor = document.getElementById('rslogRaceToolbar');
+    const rect = anchor ? anchor.getBoundingClientRect() : null;
+    if (rect && rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight) {
+        cx = rect.left + rect.width / 2;
+        cy = rect.top + rect.height / 2;
+    }
 
     const canvas = document.createElement('canvas');
     canvas.width = window.innerWidth; canvas.height = window.innerHeight;
@@ -2087,9 +2273,12 @@ function renderRaceResultsToLeaderboard() {
             nameCell.appendChild(detail);
         }
         detail.className = `rslogFinalResult${position <= 3 ? ` rslogPlace${position}` : ''}${crashed ? ' rslogCrashed' : ''}`;
+        const pda = document.documentElement.classList.contains('rslogPdaMode');
         detail.textContent = crashed
             ? `${ordinal(position)} · crashed`
-            : `${ordinal(position)} · ${formatRaceDuration(result.totalTime)} · best ${formatRaceDuration(result.bestLap)}`;
+            : pda
+                ? `${ordinal(position)} · ${formatRaceDuration(result.totalTime)}`
+                : `${ordinal(position)} · ${formatRaceDuration(result.totalTime)} · best ${formatRaceDuration(result.bestLap)}`;
     };
 
     cachedRaceResults.finishers.forEach((result, index) => applyResult(result, index + 1));
@@ -2144,7 +2333,7 @@ function parseBestLapFromResponse(data) {
 
         const bestLapMs    = Math.round(bestLapSec * 1000);
         const isNewRecord  = updateBestLap(trackName, carImg, bestLapMs);
-        if (isNewRecord) launchFirework();
+        if (isNewRecord) launchFirework('lap');
         if ($('#rslogLapPanelContent').is(':visible')) renderLapTable();
     } catch (error) {
         console.warn('[Racing Logger] Could not parse best-lap data.', error);
@@ -2283,6 +2472,7 @@ function startSpeedLoop() {
 
 // ─── Lobby Panel ───────────────────────────────────────────────────────────────
 function injectLobbyPanel() {
+    return; // The Speed & Lap Log now lives in the Statistics popup
     if ($('#rslogLobbyBtn').length > 0) return;
 
     const html = `
@@ -2399,6 +2589,1842 @@ function renderLobbyLapTable() {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// Race Tools (v2.8.0): Car Selector + Race Filter
+// Native re-implementation of the TornTools "Race Car Selector" and "Racing Filter"
+// userscripts, with no TornTools dependency, touch-friendly and PDA-aware.
+// ═══════════════════════════════════════════════════════════════════════════════
+const SETTING_FILTER_STATE   = 'rslog_race_filter_state';
+const SETTING_FILTER_PRESETS = 'rslog_race_filter_presets';
+const SETTING_FILTER_OPEN    = 'rslog_race_filter_open';
+const SETTING_CARSEL_ENABLED = 'rslog_carsel_enabled';
+const SETTING_CARSEL_KEY     = 'rslog_carsel_api_key';
+const SETTING_TRACK_CARS     = 'rslog_track_cars';
+const SETTING_TRACK_CAR_LISTS = 'rslog_track_car_lists';
+const SETTING_KNOWN_CARS     = 'rslog_known_cars';
+const CARSEL_UPGRADE_CACHE   = 'rslog_carsel_upgrades';
+const CARSEL_UPGRADE_TTL_MS  = 7 * 24 * 60 * 60 * 1000;
+const CARSEL_CARS_TTL_MS     = 5 * 60 * 1000;
+const RACE_TOOLS_TICK_MS     = 800;
+
+const TRACKS = [
+    { id: 6, name: 'Uptown' }, { id: 7, name: 'Withdrawal' }, { id: 8, name: 'Underdog' },
+    { id: 9, name: 'Parkland' }, { id: 10, name: 'Docks' }, { id: 11, name: 'Commerce' },
+    { id: 12, name: 'Two Islands' }, { id: 15, name: 'Industrial' }, { id: 16, name: 'Vector' },
+    { id: 17, name: 'Mudpit' }, { id: 18, name: 'Hammerhead' }, { id: 19, name: 'Sewage' },
+    { id: 20, name: 'Meltdown' }, { id: 21, name: 'Speedway' }, { id: 23, name: 'Stone Park' },
+    { id: 24, name: 'Convict' }
+];
+
+// Recommended car + build per track (same data as the Race Car Selector script).
+const RECOMMENDATIONS = {
+    'Uptown':      { car: 'Lambrini Torobravo', gearbox: 'long ratio',  turbo: 't3', surface: 'tarmac' },
+    'Withdrawal':  { car: 'Veloria LFA',        gearbox: 'long ratio',  turbo: 't3', surface: 'tarmac' },
+    'Underdog':    { car: 'Edomondo NSX',       gearbox: 'short ratio', turbo: 't2', surface: 'tarmac' },
+    'Parkland':    { car: 'Edomondo NSX',       gearbox: 'short ratio', turbo: 't3', surface: 'dirt' },
+    'Docks':       { car: 'Volt GT',            gearbox: 'long ratio',  turbo: 't3', surface: 'tarmac' },
+    'Commerce':    { car: 'Edomondo NSX',       gearbox: 'short ratio', turbo: 't2', surface: 'tarmac' },
+    'Two Islands': { car: 'Edomondo NSX',       gearbox: 'long ratio',  turbo: 't3', surface: 'dirt' },
+    'Industrial':  { car: 'Edomondo NSX',       gearbox: 'short ratio', turbo: 't3', surface: 'tarmac' },
+    'Vector':      { car: 'Edomondo NSX',       gearbox: 'short ratio', turbo: 't3', surface: 'tarmac' },
+    'Mudpit':      { car: 'Colina Tanprice',    gearbox: 'long ratio',  turbo: 't3', surface: 'dirt' },
+    'Hammerhead':  { car: 'Edomondo NSX',       gearbox: 'short ratio', turbo: 't2', surface: 'dirt' },
+    'Sewage':      { car: 'Edomondo NSX',       gearbox: 'short ratio', turbo: 't2', surface: 'tarmac' },
+    'Meltdown':    { car: 'Edomondo NSX',       gearbox: 'short ratio', turbo: 't3', surface: 'tarmac' },
+    'Speedway':    { car: 'Veloria LFA',        gearbox: 'long ratio',  turbo: 't3', surface: 'tarmac' },
+    'Stone Park':  { car: 'Echo R8',            gearbox: 'short ratio', turbo: 't3', surface: 'dirt' },
+    'Convict':     { car: 'Mercia SLR',         gearbox: 'long ratio',  turbo: 't3', surface: 'tarmac' }
+};
+
+function readJsonSetting(key, fallback) {
+    const raw = GM_getValue(key, null);
+    if (raw === null || raw === undefined || raw === '') return fallback;
+    try {
+        const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        return value === null || value === undefined ? fallback : value;
+    } catch (_) { return fallback; }
+}
+
+function writeJsonSetting(key, value) {
+    GM_setValue(key, JSON.stringify(value));
+}
+
+function trackByName(name) {
+    const wanted = String(name || '').trim().toLowerCase();
+    return TRACKS.find(track => track.name.toLowerCase() === wanted) || null;
+}
+
+function trackById(id) {
+    return TRACKS.find(track => track.id === Number(id)) || null;
+}
+
+// ─── Custom race list tracking (race id → track) ──────────────────────────────
+const CUSTOM_RACE_TRACKS = {};
+const CUSTOM_RACE_CARS = {};
+
+function trackCustomRaceRow(row) {
+    try {
+        const trackEl = row.querySelector('.track');
+        const trackName = trackEl?.childNodes?.[0]?.textContent?.trim();
+        if (!trackName) return;
+        const carText = row.querySelector('.car')?.textContent?.trim() || '';
+        const link = row.querySelector("a[step-value='chooseRacingCar']");
+        if (link?.href) {
+            const id = parseInt(new URL(link.href, location.origin).searchParams.get('id'), 10);
+            if (Number.isInteger(id)) { CUSTOM_RACE_TRACKS[id] = trackName; CUSTOM_RACE_CARS[id] = carText; }
+        }
+        const passwordId = row.querySelector(".join-password-form input[name='id']")?.getAttribute('value');
+        const pid = parseInt(passwordId, 10);
+        if (Number.isInteger(pid)) { CUSTOM_RACE_TRACKS[pid] = trackName; CUSTOM_RACE_CARS[pid] = carText; }
+    } catch (_) { /* row layout changed; ignore */ }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Car Selector
+// ═══════════════════════════════════════════════════════════════════════════════
+function pdaApiKey() {
+    // Torn PDA substitutes the placeholder with the player's key; elsewhere it stays a '#' string.
+    const key = '###PDA-APIKEY###';
+    return key.charAt(0) === '#' ? '' : key;
+}
+
+function getCarSelKey() {
+    return pdaApiKey() || String(GM_getValue(SETTING_CARSEL_KEY, '') || '').trim();
+}
+
+function carSelEnabled() {
+    return getBooleanSetting(SETTING_CARSEL_ENABLED, true);
+}
+
+function tornApiV2Get(section, selection, key) {
+    return new Promise((resolve, reject) => {
+        if (typeof GM_xmlhttpRequest !== 'function') {
+            reject(new Error('This userscript manager does not provide cross-domain API requests.'));
+            return;
+        }
+        GM_xmlhttpRequest({
+            method: 'GET',
+            url: `https://api.torn.com/v2/${section}/?selections=${encodeURIComponent(selection)}&comment=RacingSpeedLapLogger`,
+            headers: { Authorization: `ApiKey ${key}` },
+            timeout: 15000,
+            onload: response => {
+                try {
+                    const json = JSON.parse(response.responseText);
+                    if (json?.error) {
+                        const error = new Error(json.error.error || 'Torn API error');
+                        error.code = Number(json.error.code) || 0;
+                        reject(error);
+                        return;
+                    }
+                    resolve(json);
+                } catch (error) { reject(error); }
+            },
+            onerror: () => reject(new Error('The Torn API request failed.')),
+            ontimeout: () => reject(new Error('The Torn API request timed out.'))
+        });
+    });
+}
+
+const carSelState = { cars: null, at: 0, promise: null };
+
+async function fetchEnlistedCars(force = false, keyOverride = '') {
+    const key = keyOverride || getCarSelKey();
+    if (!key) throw new Error('Add an API key in Settings (gear icon).');
+    if (!force && !keyOverride && carSelState.cars && Date.now() - carSelState.at < CARSEL_CARS_TTL_MS) {
+        return carSelState.cars;
+    }
+    if (carSelState.promise && !force && !keyOverride) return carSelState.promise;
+    const promise = tornApiV2Get('user', 'enlistedcars', key).then(json => {
+        const cars = Array.isArray(json?.enlistedcars) ? json.enlistedcars : [];
+        carSelState.cars = cars;
+        carSelState.at = Date.now();
+        return cars;
+    }).finally(() => { if (carSelState.promise === promise) carSelState.promise = null; });
+    if (!keyOverride) carSelState.promise = promise;
+    return promise;
+}
+
+async function fetchUpgradeCatalog() {
+    const cached = readJsonSetting(CARSEL_UPGRADE_CACHE, null);
+    if (cached?.upgrades?.length && Date.now() - Number(cached.ts || 0) < CARSEL_UPGRADE_TTL_MS) {
+        return new Map(cached.upgrades.map(u => [u.id, u]));
+    }
+    const json = await tornApiV2Get('racing', 'carupgrades', getCarSelKey());
+    const upgrades = (Array.isArray(json?.carupgrades) ? json.carupgrades : [])
+        .map(u => ({ id: u.id, name: u.name, subcategory: u.subcategory }));
+    if (upgrades.length) writeJsonSetting(CARSEL_UPGRADE_CACHE, { ts: Date.now(), upgrades });
+    return new Map(upgrades.map(u => [u.id, u]));
+}
+
+const STAGE_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5 };
+
+function stageFromUpgradeText(text) {
+    const match = String(text || '').match(/stage\s+(one|two|three|four|five|\d+)\b/i);
+    if (!match) return 0;
+    const raw = match[1].toLowerCase();
+    return STAGE_WORDS[raw] ?? (/^\d+$/.test(raw) ? parseInt(raw, 10) : 0);
+}
+
+function deriveSetupFromParts(car, catalog) {
+    const result = { gearbox: '', turbo: '', surface: '', parsed: false };
+    if (!Array.isArray(car?.parts) || !car.parts.length) return result;
+    const installed = car.parts.map(id => catalog.get(id)).filter(Boolean);
+    const turbo = installed.find(u => u.subcategory === 'Turbo');
+    if (turbo) result.turbo = `t${stageFromUpgradeText(turbo.name)}`;
+    const gear = installed.find(u => u.subcategory === 'Gearbox');
+    if (gear) {
+        const name = gear.name.toLowerCase();
+        if (name.includes('long ratio')) result.gearbox = 'long ratio';
+        else if (name.includes('short ratio')) result.gearbox = 'short ratio';
+    }
+    const surfaceSource = (installed.find(u => u.subcategory === 'Tyres')?.name ?? gear?.name ?? '').toLowerCase();
+    if (surfaceSource.includes('rally')) result.surface = 'dirt';
+    else if (surfaceSource.includes('track') || surfaceSource.includes('paddle shift')) result.surface = 'tarmac';
+    result.parsed = Boolean(result.gearbox || result.turbo);
+    return result;
+}
+
+function carNameMatchStrength(carNameText, trackName) {
+    if (!carNameText) return 0;
+    const name = carNameText.toLowerCase();
+    const track = trackName.toLowerCase();
+    if (name.includes(track)) return 2;
+    if (name.includes(track.slice(0, 3))) return 1;
+    return 0;
+}
+
+function findTrackNamedCar(cars, trackName) {
+    let best = null;
+    let bestStrength = 0;
+    for (const car of cars) {
+        const strength = carNameMatchStrength(car.car_name, trackName);
+        if (strength > bestStrength) { best = car; bestStrength = strength; }
+    }
+    return best;
+}
+
+// Picks the exact recommended build when owned; otherwise the closest build of the
+// recommended model (scored on gearbox/turbo/surface); otherwise a track-named car.
+function pickRecommendedCar(cars, trackName, catalog) {
+    const rec = RECOMMENDATIONS[trackName];
+    if (rec) {
+        const models = cars.filter(car => car.car_item_name === rec.car);
+        let best = null;
+        let bestRank = -1;
+        for (const car of models) {
+            const setup = deriveSetupFromParts(car, catalog);
+            const score = setup.parsed
+                ? (setup.gearbox === rec.gearbox ? 1 : 0) + (setup.turbo === rec.turbo ? 1 : 0) + (setup.surface === rec.surface ? 1 : 0)
+                : 0;
+            const rank = score * 10 + carNameMatchStrength(car.car_name, trackName);
+            if (rank > bestRank) { best = { car, score, setup, rec }; bestRank = rank; }
+        }
+        if (best) return best;
+    }
+    const named = findTrackNamedCar(cars, trackName);
+    return named ? { car: named, score: -1, setup: deriveSetupFromParts(named, catalog), rec: rec || null } : null;
+}
+
+function carItemKeyByName(name) {
+    for (const [key, value] of Object.entries(CAR_NAMES)) if (value === name) return key;
+    return null;
+}
+
+function loggedRecordFor(trackName, carItemName) {
+    const key = carItemKeyByName(carItemName);
+    return key ? (getSpeedLog()[`${trackName}|${key}`] || null) : null;
+}
+
+function carLabel(car) {
+    return `${car.car_name ? `${car.car_name} · ` : ''}${car.car_item_name || 'Car'} #${car.id}`;
+}
+
+function resolveSelectorTrack() {
+    const nav = { ...parseRacingParams(location.href, ''), ...racingNav };
+    if (nav.tab === 'customrace') {
+        if (nav.section === 'chooseRacingCar' && nav.id) {
+            const track = trackByName(CUSTOM_RACE_TRACKS[nav.id]);
+            if (track) return track;
+        }
+        if (nav.section === 'createCustomRace' && nav.trackID) {
+            const track = trackById(nav.trackID);
+            if (track) return track;
+        }
+    }
+    const enlisted = document.querySelector('.enlisted-btn-wrap');
+    if (enlisted) {
+        const track = trackByName(enlisted.textContent.split('-')[0]);
+        if (track) return track;
+    }
+    return null;
+}
+
+function makeToolsGear() {
+    const gear = document.createElement('span');
+    gear.className = 'rslogToolsGear';
+    gear.textContent = 'My cars (Garage)';
+    gear.title = 'Open the Garage to choose your cars per track';
+    gear.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); showToolsModal(); });
+    return gear;
+}
+
+function hideEnlistedCars(wrap) {
+    if (wrap.dataset.rslogCollapsible === '1') return;
+    let title = null;
+    try { title = wrap.querySelector('.title-black:has(+ .enlist:last-child)'); } catch (_) { /* no :has support */ }
+    if (!title) return;
+    wrap.dataset.rslogCollapsible = '1';
+    const caret = document.createElement('span');
+    caret.className = 'rslogCarCaret';
+    caret.textContent = '▶';
+    title.addEventListener('click', () => {
+        const shown = wrap.classList.toggle('rslogCarShown');
+        caret.textContent = shown ? '▼' : '▶';
+    });
+    title.appendChild(caret);
+    wrap.classList.add('rslogCarSelected');
+}
+
+// ─── Garage-style cards for the user's predefined cars ────────────────────────
+function parseAllowedClasses(text) {
+    const t = String(text || '');
+    if (!t.trim() || /any\s+car/i.test(t)) return null;
+    const m = t.match(/[Cc]lass(?:es)?\s*:?\s*((?:[A-E]\b\s*(?:,|\/|&|-|–|and|or|to)?\s*)+)/);
+    if (!m) return null;
+    let letters = m[1].match(/[A-E]\b/g) || [];
+    const range = m[1].match(/([A-E])\s*(?:-|–|to)\s*([A-E])/);
+    if (range) {
+        const order = 'ABCDE';
+        const a = order.indexOf(range[1]);
+        const b = order.indexOf(range[2]);
+        letters = order.slice(Math.min(a, b), Math.max(a, b) + 1).split('');
+    }
+    return letters.length ? new Set(letters) : null;
+}
+
+function resolveAllowedClasses() {
+    const nav = { ...parseRacingParams(location.href, ''), ...racingNav };
+    if (nav.tab === 'customrace' && nav.id && CUSTOM_RACE_CARS[nav.id]) {
+        const set = parseAllowedClasses(CUSTOM_RACE_CARS[nav.id]);
+        if (set) return set;
+    }
+    const enlisted = document.querySelector('.enlisted-btn-wrap');
+    if (enlisted) {
+        const rest = enlisted.textContent.split('-').slice(1).join('-');
+        if (/class/i.test(rest)) return parseAllowedClasses(rest);
+    }
+    return null;
+}
+
+function raceRestrictionText() {
+    const nav = { ...parseRacingParams(location.href, ''), ...racingNav };
+    const bits = [];
+    if (nav.tab === 'customrace' && nav.id && CUSTOM_RACE_CARS[nav.id]) bits.push(CUSTOM_RACE_CARS[nav.id]);
+    const enlisted = document.querySelector('.enlisted-btn-wrap');
+    if (enlisted) bits.push(enlisted.textContent);
+    return bits.join(' ').toLowerCase();
+}
+
+function isStockOnlyRace() {
+    const text = raceRestrictionText();
+    return /\bstock\b|no\s+upgrades|upgrades?\s+(?:not\s+)?(?:allowed|permitted)|without\s+(?:any\s+)?upgrades/.test(text);
+}
+
+function liveJoinableCarIds() {
+    return new Set(Array.from(document.querySelectorAll('a.btn-action-joinRace[carid-value]'))
+        .filter(el => !el.classList.contains('rslogGarageCard') && !el.classList.contains('rslogPreferredCar'))
+        .map(el => el.getAttribute('carid-value'))
+        .filter(Boolean));
+}
+
+function apiCarClass(car) {
+    return CAR_CLASSES[carItemKeyByName(car?.car_item_name)] || '';
+}
+
+function joinCarListedStat(el, keyword) {
+    for (const li of el.querySelectorAll('ul.enlisted-stat > li')) {
+        const text = li.textContent;
+        if (text.toLowerCase().includes(keyword.toLowerCase())) {
+            const m = text.match(/:\s*([\d,]+(?:\.\d+)?)/);
+            if (m) return parseFloat(m[1].replace(/,/g, ''));
+        }
+    }
+    return null;
+}
+
+function joinCarBarStat(el, label) {
+    for (const li of el.querySelectorAll('ul.enlist-bars > li')) {
+        const title = li.querySelector('.title');
+        if (title && title.textContent.trim().toLowerCase() === label.toLowerCase()) {
+            const m = (li.querySelector('.progressbar-wrap')?.getAttribute('title') || '').match(/^(\d+)/);
+            if (m) return parseInt(m[1], 10);
+        }
+    }
+    return null;
+}
+
+function extractJoinCars(listEl) {
+    return Array.from(listEl.querySelectorAll(':scope > li')).map(el => {
+        const nameEl = el.querySelector('[class*="model-car-name-"]');
+        let carId = null;
+        if (nameEl) {
+            const m = Array.from(nameEl.classList).map(c => c.match(/^model-car-name-(\d+)$/)).find(Boolean);
+            if (m) carId = m[1];
+        }
+        if (!carId) carId = el.querySelector('a.enlist-link.remove[id-value]')?.getAttribute('id-value') || null;
+        if (!carId) return null;
+
+        const modelEl = el.querySelector('.model');
+        let tornModel = modelEl?.querySelector('.bold')?.textContent.trim() || '';
+        let carClass = modelEl?.textContent.match(/Class\s+([A-E])/i)?.[1]?.toUpperCase() || '';
+        const imgSrc = el.querySelector('.enlist-car img')?.src || '';
+        const itemId = imgSrc.match(/items\/(\d+)\//)?.[1] || '';
+        if (!tornModel && itemId) tornModel = CAR_NAMES[itemId] || '';
+        if (!carClass && itemId) carClass = CAR_CLASSES[itemId] || '';
+
+        return {
+            carId, itemId, tornModel, carClass, imgSrc,
+            tornCustomName: nameEl?.textContent.trim() || '',
+            joinHref: el.querySelector('a.link.btn-action-joinRace[carid-value]')?.getAttribute('href') || '',
+            topSpeedMph: joinCarListedStat(el, 'Top Speed'),
+            zeroSixty: joinCarListedStat(el, '0-60'),
+            winPct: joinCarListedStat(el, 'Win Percentage'),
+            speedPts: joinCarBarStat(el, 'Top Speed'),
+            accelPts: joinCarBarStat(el, 'Acceleration'),
+            brakingPts: joinCarBarStat(el, 'Braking'),
+            handlingPts: joinCarBarStat(el, 'Handling'),
+            dirtPts: joinCarBarStat(el, 'Dirt'),
+            tarmacPts: joinCarBarStat(el, 'Tarmac'),
+            safetyPts: joinCarBarStat(el, 'Safety')
+        };
+    }).filter(Boolean);
+}
+
+const joinCarsCache = { key: '', at: 0, cars: null };
+
+async function collectJoinCars(cacheKey) {
+    if (joinCarsCache.cars && joinCarsCache.key === cacheKey && Date.now() - joinCarsCache.at < 120000) {
+        return joinCarsCache.cars;
+    }
+    const list = document.querySelector('.enlist-wrap ul.enlist-list') || document.querySelector('ul.enlist-list');
+    if (!list) return [];
+    const byId = new Map();
+    extractJoinCars(list).forEach(car => { if (!byId.has(car.carId)) byId.set(car.carId, car); });
+
+    const seen = new Set();
+    const pageLinks = Array.from(document.querySelectorAll('a.page-number[page-value]')).filter(a => {
+        const v = a.getAttribute('page-value');
+        if (seen.has(v)) return false;
+        seen.add(v);
+        return true;
+    });
+    for (const link of pageLinks) {
+        try {
+            const response = await fetch(link.href, { credentials: 'include' });
+            if (!response.ok) continue;
+            const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+            const pageList = doc.querySelector('ul.enlist-list');
+            if (pageList) extractJoinCars(pageList).forEach(car => { if (!byId.has(car.carId)) byId.set(car.carId, car); });
+        } catch (_) { /* a missing page only hides its cars */ }
+    }
+    const cars = Array.from(byId.values());
+    joinCarsCache.key = cacheKey;
+    joinCarsCache.at = Date.now();
+    joinCarsCache.cars = cars;
+    mergeKnownCars(cars);
+    return cars;
+}
+
+function joinUrlFor(car) {
+    if (car.joinHref) {
+        try { return new URL(car.joinHref, location.origin).href; } catch (_) { /* fall through */ }
+    }
+    const joinAction = document.querySelector('.btn-action-joinRace:not(.rslogGarageCard):not(.rslogPreferredCar)');
+    if (joinAction?.href) {
+        const link = new URL(joinAction.href, location.origin);
+        link.searchParams.set('carID', String(car.carId));
+        return link.href;
+    }
+    return `/page.php?sid=racing&tab=cars&section=changeRacingCar&step=changeRacingCar&id=${car.carId}`;
+}
+
+const GARAGE_CLASS_COLORS = { A: '#ffd700', B: '#c0c0c0', C: '#4ca8ff', D: '#44cc44', E: '#888888' };
+
+function makeGarageCard(car, track, starred, readOnly) {
+    const card = document.createElement(readOnly ? 'div' : 'a');
+    card.className = readOnly ? 'rslogGarageCard rslogGarageStatic' : 'rslogGarageCard btn-action-joinRace';
+    if (!readOnly) {
+        card.title = `Tap to join with ${car.tornModel || 'this car'}`;
+        card.href = joinUrlFor(car);
+        card.addEventListener('click', event => {
+            const live = Array.from(document.querySelectorAll(`a.btn-action-joinRace[carid-value="${car.carId}"]`))
+                .find(el => !el.classList.contains('rslogGarageCard'));
+            if (live) { event.preventDefault(); live.click(); }
+        });
+    }
+
+    const color = GARAGE_CLASS_COLORS[car.carClass] || '#888';
+    if (car.carClass) {
+        const badge = document.createElement('span');
+        badge.className = 'rslogGarageBadge';
+        badge.textContent = car.carClass;
+        badge.style.cssText = `color:${color};border-color:${color}88;background:${color}14;`;
+        card.appendChild(badge);
+    }
+    if (starred) {
+        const star = document.createElement('span');
+        star.className = 'rslogGarageStar';
+        star.textContent = '★';
+        star.title = 'Best build for this track';
+        card.appendChild(star);
+    }
+    const model = document.createElement('div');
+    model.className = 'rslogGarageModel';
+    model.textContent = car.tornModel || '—';
+    card.appendChild(model);
+    if (car.imgSrc) {
+        const img = document.createElement('img');
+        img.className = 'rslogGarageImg';
+        img.src = car.imgSrc;
+        img.alt = car.tornModel;
+        card.appendChild(img);
+    }
+    const nick = document.createElement('div');
+    nick.className = 'rslogGarageNick';
+    nick.textContent = car.tornCustomName || '—';
+    card.appendChild(nick);
+
+    const stats = document.createElement('div');
+    stats.className = 'rslogGarageStats';
+    const addLabel = (text, value, hl) => {
+        const l = document.createElement('span');
+        l.className = 'rslogGarageLbl';
+        l.textContent = text;
+        const v = document.createElement('span');
+        v.className = `rslogGarageVal${hl ? ' hl' : ''}`;
+        v.textContent = value;
+        stats.append(l, v);
+    };
+    [['Spd', car.speedPts, '#ff9900'], ['Acc', car.accelPts, '#00cfff'],
+     ['Brk', car.brakingPts, '#cc44ff'], ['Hdl', car.handlingPts, '#44cc44']].forEach(([label, val, barColor]) => {
+        if (val == null) return;
+        const l = document.createElement('span');
+        l.className = 'rslogGarageLbl';
+        l.textContent = label;
+        const wrap = document.createElement('div');
+        wrap.className = 'rslogGarageBarRow';
+        const v = document.createElement('span');
+        v.className = 'rslogGarageVal';
+        v.textContent = val;
+        const bar = document.createElement('div');
+        bar.className = 'rslogGarageBar';
+        const fill = document.createElement('div');
+        fill.style.cssText = `width:${Math.min(100, val / 120 * 100)}%;background:${barColor};`;
+        bar.appendChild(fill);
+        wrap.append(v, bar);
+        stats.append(l, wrap);
+    });
+    const surface = track && RECOMMENDATIONS[track.name]?.surface;
+    if (car.topSpeedMph != null) addLabel('Speed', `${car.topSpeedMph} mph`);
+    if (car.zeroSixty != null) addLabel('0-60', `${car.zeroSixty}s`);
+    if (car.dirtPts != null) addLabel('Dirt', String(car.dirtPts), surface === 'dirt');
+    if (car.tarmacPts != null) addLabel('Tarmac', String(car.tarmacPts), surface === 'tarmac');
+    if (car.safetyPts != null) addLabel('Safety', String(car.safetyPts));
+    if (car.winPct != null) addLabel('W%', `${car.winPct}%`);
+    const record = track ? loggedRecordFor(track.name, car.tornModel) : null;
+    if (record?.topSpeed > 0) addLabel('PB spd', `${record.topSpeed.toFixed(2)}`, true);
+    if (record?.bestLapMs > 0) addLabel('PB lap', formatLapTime(record.bestLapMs), true);
+    card.appendChild(stats);
+    return card;
+}
+
+async function buildCarSelector(wrap, track) {
+    wrap.querySelector('.rslogCarSelBox')?.remove();
+    const box = document.createElement('div');
+    box.className = 'rslogCarSelBox';
+    const note = document.createElement('span');
+    note.className = 'rslogCarSelNote';
+    note.textContent = 'Car selector: loading…';
+    box.appendChild(note);
+    wrap.insertAdjacentElement('afterbegin', box);
+
+    const finishWithMessage = message => {
+        box.textContent = '';
+        const text = document.createElement('div');
+        text.className = 'rslogCarSelNote';
+        text.textContent = message;
+        box.append(text, makeToolsGear());
+    };
+
+    try {
+        const offMap = readJsonSetting(SETTING_TRACK_CARS, {});
+        const lists = readJsonSetting(SETTING_TRACK_CAR_LISTS, {});
+        if (offMap[track.id] === 0) { finishWithMessage(`Car selector is off for ${track.name}.`); return; }
+
+        let ids = Array.isArray(lists[track.id]) ? lists[track.id].map(String) : [];
+        if (!ids.length && Number(offMap[track.id]) > 0) ids = [String(offMap[track.id])];
+        const allowed = resolveAllowedClasses();
+        const stockOnly = isStockOnlyRace();
+        const liveIds = liveJoinableCarIds();
+        const allowedText = [
+            allowed ? `Class ${Array.from(allowed).sort().join(' / ')} only` : '',
+            stockOnly ? 'stock only' : ''
+        ].filter(Boolean).join(' · ');
+        const nav = { ...parseRacingParams(location.href, ''), ...racingNav };
+
+        // ── Mode 1: the user's predefined cars for this track, shown like the garage ──
+        if (ids.length) {
+            const all = await collectJoinCars(`${track.id}|${nav.id || ''}|${nav.tab || ''}`);
+            if (!box.isConnected) return;
+            let shown = all.filter(car => ids.includes(String(car.carId)));
+            if (allowed) shown = shown.filter(car => !car.carClass || allowed.has(car.carClass));
+            if (stockOnly && liveIds.size) shown = shown.filter(car => liveIds.has(String(car.carId)));
+            if (!shown.length) {
+                finishWithMessage(`None of your ${track.name} cars can enter this race${allowedText ? ` (${allowedText})` : ''}.`);
+                return;
+            }
+
+            let starId = '';
+            if (getCarSelKey()) {
+                try {
+                    const apiCars = (await fetchEnlistedCars()).filter(c => !c.is_removed && shown.some(s => String(s.carId) === String(c.id)));
+                    const catalog = await fetchUpgradeCatalog().catch(() => new Map());
+                    const pick = pickRecommendedCar(apiCars, track.name, catalog);
+                    if (pick && pick.score === 3 && shown.length > 1) starId = String(pick.car.id);
+                } catch (_) { /* stars are optional */ }
+            }
+            if (!box.isConnected) return;
+
+            box.textContent = '';
+            const header = document.createElement('div');
+            header.className = 'rslogCarSelNote';
+            header.textContent = `Your ${track.name} cars (${shown.length})${allowedText ? ` · ${allowedText}` : ''}`;
+            box.appendChild(header);
+            const grid = document.createElement('div');
+            grid.className = 'rslogGarageGrid';
+            shown.forEach(car => grid.appendChild(makeGarageCard(car, track, String(car.carId) === starId)));
+            box.appendChild(grid);
+            box.appendChild(makeToolsGear());
+            hideEnlistedCars(wrap);
+            return;
+        }
+
+        // ── Mode 2: nothing predefined, so suggest the recommended build ──
+        if (!getCarSelKey()) { finishWithMessage('Pick your cars for this track in the Garage (car icon), or add an API key for automatic suggestions.'); return; }
+        const joinAction = document.querySelector('.btn-action-joinRace:not(.rslogGarageCard):not(.rslogPreferredCar)');
+        const cars = (await fetchEnlistedCars())
+            .filter(car => !car.is_removed)
+            .filter(car => !allowed || !apiCarClass(car) || allowed.has(apiCarClass(car)))
+            .filter(car => !stockOnly || !liveIds.size || liveIds.has(String(car.id)));
+        if (!box.isConnected) return;
+
+        let catalog = new Map();
+        try { catalog = await fetchUpgradeCatalog(); } catch (_) { /* fall back to model/name matching */ }
+        if (!box.isConnected) return;
+        const pick = pickRecommendedCar(cars, track.name, catalog);
+        if (!pick) { finishWithMessage(`No matching car found for ${track.name}${allowedText ? ` (${allowedText})` : ''}.`); return; }
+        const car = pick.car;
+        const setupText = [pick.setup.gearbox || '?', pick.setup.turbo || '?', pick.setup.surface || '?'].join(' · ');
+        let label;
+        if (pick.score === 3) label = 'Use recommended car';
+        else if (pick.score >= 0 && pick.rec) label = `Use closest build (${pick.score}/3 match)`;
+        else label = `Use ${track.name}-named car`;
+        let detail = pick.setup.parsed ? setupText : '';
+        if (pick.rec && pick.score !== 3) detail += `${detail ? ' — ' : ''}ideal: ${pick.rec.car} · ${pick.rec.gearbox} · ${pick.rec.turbo} · ${pick.rec.surface}`;
+
+        const record = loggedRecordFor(track.name, car.car_item_name);
+        const bits = [];
+        if (record?.topSpeed > 0) bits.push(`PB ${record.topSpeed.toFixed(2)} mph`);
+        if (record?.bestLapMs > 0) bits.push(`best lap ${formatLapTime(record.bestLapMs)}`);
+
+        let url;
+        if (joinAction?.href) {
+            const link = new URL(joinAction.href, location.origin);
+            link.searchParams.set('carID', String(car.id));
+            url = link.href;
+        } else {
+            url = `/page.php?sid=racing&tab=cars&section=changeRacingCar&step=changeRacingCar&id=${car.id}`;
+        }
+
+        box.textContent = '';
+        const button = document.createElement('a');
+        button.className = 'rslogPreferredCar btn-action-joinRace';
+        button.href = url;
+        button.textContent = `${label}: ${carLabel(car)}`;
+        box.appendChild(button);
+        const meta = [detail, allowedText, bits.join(' · ')].filter(Boolean).join('  |  ');
+        if (meta) {
+            const metaEl = document.createElement('div');
+            metaEl.className = 'rslogCarSelMeta';
+            metaEl.textContent = meta;
+            box.appendChild(metaEl);
+        }
+        box.appendChild(makeToolsGear());
+    } catch (error) {
+        finishWithMessage(`Car selector: ${error?.message || 'could not load your cars.'}`);
+    }
+}
+
+function resetCarSelector() {
+    document.querySelectorAll('.rslogCarSelBox').forEach(box => box.remove());
+    document.querySelectorAll('.enlist-wrap').forEach(wrap => {
+        delete wrap.dataset.rslogCarSel;
+        delete wrap.dataset.rslogCarSelBusy;
+    });
+}
+
+function ensureCarSelector() {
+    const wrap = document.querySelector('.enlist-wrap');
+    if (!wrap) return;
+    if (!carSelEnabled()) { wrap.querySelector('.rslogCarSelBox')?.remove(); return; }
+    const track = resolveSelectorTrack();
+    if (!track) return;
+    const signature = String(track.id);
+    if (wrap.dataset.rslogCarSelBusy === '1') return;
+    if (wrap.dataset.rslogCarSel === signature && wrap.querySelector('.rslogCarSelBox')) return;
+    wrap.dataset.rslogCarSel = signature;
+    wrap.dataset.rslogCarSelBusy = '1';
+    buildCarSelector(wrap, track).finally(() => { delete wrap.dataset.rslogCarSelBusy; });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Race Filter
+// ═══════════════════════════════════════════════════════════════════════════════
+const RACE_FILTER_DEFAULTS = {
+    enabled: true, hide: [], timeStart: 0, timeEnd: 48, lapsMin: 1, lapsMax: 100,
+    driversMin: 2, driversMax: 100, tracks: [], name: '', exempt: false
+};
+const RACE_FILTER_HIDE_OPTIONS = [
+    ['full', 'Full'], ['protected', 'Protected'], ['incompatible', 'Incompatible'],
+    ['paid', 'With fee'], ['limited-car', 'Limited car']
+];
+
+let raceFilterState = null;
+let raceFilterList = null;
+let raceFilterListObserver = null;
+let raceFilterApplyTimer = 0;
+
+function clampInt(value, min, max, fallback) {
+    const n = parseInt(value, 10);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+function normalizeRaceFilter(raw) {
+    const s = { ...RACE_FILTER_DEFAULTS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    s.enabled = s.enabled !== false;
+    const hideKeys = RACE_FILTER_HIDE_OPTIONS.map(o => o[0]);
+    s.hide = Array.isArray(s.hide) ? s.hide.filter(k => hideKeys.includes(k)) : [];
+    s.timeStart = clampInt(s.timeStart, 0, 48, 0);
+    s.timeEnd = clampInt(s.timeEnd, 0, 48, 48);
+    s.lapsMin = clampInt(s.lapsMin, 1, 100, 1);
+    s.lapsMax = clampInt(s.lapsMax, 1, 100, 100);
+    s.driversMin = clampInt(s.driversMin, 2, 100, 2);
+    s.driversMax = clampInt(s.driversMax, 2, 100, 100);
+    [['timeStart', 'timeEnd'], ['lapsMin', 'lapsMax'], ['driversMin', 'driversMax']].forEach(([lo, hi]) => {
+        if (s[lo] > s[hi]) { const t = s[lo]; s[lo] = s[hi]; s[hi] = t; }
+    });
+    s.tracks = Array.isArray(s.tracks) ? s.tracks.filter(n => TRACKS.some(t => t.name === n)) : [];
+    s.name = String(s.name || '').slice(0, 60);
+    s.exempt = !!s.exempt;
+    return s;
+}
+
+function getRaceFilter() {
+    if (!raceFilterState) raceFilterState = normalizeRaceFilter(readJsonSetting(SETTING_FILTER_STATE, {}));
+    return raceFilterState;
+}
+
+function saveRaceFilter() {
+    writeJsonSetting(SETTING_FILTER_STATE, getRaceFilter());
+}
+
+function driversOf(row) {
+    const el = row.querySelector('li.drivers');
+    const match = el?.textContent?.replace(/\s+/g, '').match(/(\d+)\/(\d+)/);
+    return match ? { cur: parseInt(match[1], 10), max: parseInt(match[2], 10) } : null;
+}
+
+function parseStartMinutes(text) {
+    const t = String(text || '').trim().toLowerCase();
+    if (!t || t === 'waiting') return 0;
+    const d = Number(t.match(/(\d+)\s*d/)?.[1] || 0);
+    const h = Number(t.match(/(\d+)\s*h/)?.[1] || 0);
+    const m = Number(t.match(/(\d+)\s*m/)?.[1] || 0);
+    return d * 1440 + h * 60 + m;
+}
+
+function rowPassesFilter(row, st) {
+    if (st.exempt && row.classList.contains('gold')) return true;
+    if (st.hide.length) {
+        if (st.hide.includes('protected') && row.classList.contains('protected')) return false;
+        if (st.hide.includes('incompatible') && row.classList.contains('no-suitable')) return false;
+        if (st.hide.includes('paid')) {
+            const fee = row.querySelector('li.fee');
+            if (fee && parseInt(fee.textContent.replace(/\D/g, ''), 10) > 0) return false;
+        }
+        if (st.hide.includes('full')) {
+            const d = driversOf(row);
+            if (d && d.cur >= d.max) return false;
+        }
+        if (st.hide.includes('limited-car')) {
+            const car = row.querySelector('.car');
+            if (car && !car.textContent.trim().includes('Any car')) return false;
+        }
+    }
+    const startEl = row.querySelector('.event-wrap .startTime');
+    if (startEl) {
+        const mins = parseStartMinutes(startEl.textContent);
+        if (st.timeStart > 0 && mins < st.timeStart * 60) return false;
+        if (st.timeEnd < 48 && mins >= st.timeEnd * 60) return false;
+    }
+    const lapsEl = row.querySelector('.laps');
+    if (lapsEl) {
+        const laps = parseInt(lapsEl.textContent.match(/\d+/)?.[0], 10);
+        if (Number.isFinite(laps) && (laps < st.lapsMin || laps > st.lapsMax)) return false;
+    }
+    const d = driversOf(row);
+    if (d && (d.max < st.driversMin || d.max > st.driversMax)) return false;
+    if (st.tracks.length) {
+        const trackEl = row.querySelector('li.track');
+        if (trackEl) {
+            const name = Array.from(trackEl.childNodes).filter(n => n.nodeType === 3).map(n => n.textContent.trim()).join(' ').trim();
+            if (!st.tracks.includes(name)) return false;
+        }
+    }
+    if (st.name) {
+        const nameEl = row.querySelector('.event-wrap .name');
+        if (nameEl && !nameEl.textContent.toLowerCase().includes(st.name.toLowerCase())) return false;
+    }
+    return true;
+}
+
+function applyRaceFilter() {
+    const st = getRaceFilter();
+    const rows = Array.from(document.querySelectorAll('.events-list > li:not(.clear)'));
+    let visible = 0;
+    for (const row of rows) {
+        trackCustomRaceRow(row);
+        let show = true;
+        if (st.enabled) {
+            try { show = rowPassesFilter(row, st); } catch (_) { show = true; }
+        }
+        row.classList.toggle('rslogRaceHidden', !show);
+        if (show) visible += 1;
+    }
+    const stats = document.getElementById('rslogRfStats');
+    if (stats) stats.textContent = `${visible}/${rows.length} races`;
+    const funnel = document.getElementById('rslogRfFunnel');
+    if (funnel) {
+        funnel.textContent = st.enabled ? 'ON' : 'OFF';
+        funnel.classList.toggle('rslogRfOn', st.enabled);
+    }
+}
+
+function scheduleRaceFilterApply() {
+    if (raceFilterApplyTimer) return;
+    raceFilterApplyTimer = setTimeout(() => { raceFilterApplyTimer = 0; applyRaceFilter(); }, 120);
+}
+
+function readRaceFilterFromDom(root) {
+    const st = getRaceFilter();
+    const val = id => root.querySelector(`#${id}`)?.value;
+    const next = {
+        enabled: st.enabled,
+        hide: Array.from(root.querySelectorAll('input[data-rf-hide]:checked')).map(i => i.dataset.rfHide),
+        timeStart: val('rslogRfTimeStart'), timeEnd: val('rslogRfTimeEnd'),
+        lapsMin: val('rslogRfLapsMin'), lapsMax: val('rslogRfLapsMax'),
+        driversMin: val('rslogRfDriversMin'), driversMax: val('rslogRfDriversMax'),
+        tracks: Array.from(root.querySelectorAll('input[data-rf-track]:checked')).map(i => i.dataset.rfTrack),
+        name: val('rslogRfName'),
+        exempt: !!root.querySelector('#rslogRfExempt')?.checked
+    };
+    raceFilterState = normalizeRaceFilter(next);
+}
+
+function writeRaceFilterToDom(root) {
+    const st = getRaceFilter();
+    const set = (id, value) => { const el = root.querySelector(`#${id}`); if (el) el.value = value; };
+    root.querySelectorAll('input[data-rf-hide]').forEach(i => { i.checked = st.hide.includes(i.dataset.rfHide); });
+    root.querySelectorAll('input[data-rf-track]').forEach(i => { i.checked = st.tracks.includes(i.dataset.rfTrack); });
+    set('rslogRfTimeStart', st.timeStart); set('rslogRfTimeEnd', st.timeEnd);
+    set('rslogRfLapsMin', st.lapsMin); set('rslogRfLapsMax', st.lapsMax);
+    set('rslogRfDriversMin', st.driversMin); set('rslogRfDriversMax', st.driversMax);
+    set('rslogRfName', st.name);
+    const exempt = root.querySelector('#rslogRfExempt');
+    if (exempt) exempt.checked = st.exempt;
+}
+
+function rangeField(label, idLo, idHi, lo, hi) {
+    return `<div class="rslogRfGroup"><strong>${label}</strong><span class="rslogRfRange">
+        <input id="${idLo}" type="number" inputmode="numeric" min="${lo}" max="${hi}">
+        <span>–</span>
+        <input id="${idHi}" type="number" inputmode="numeric" min="${lo}" max="${hi}"></span></div>`;
+}
+
+function buildRaceFilterElement() {
+    const root = document.createElement('div');
+    root.id = 'rslogRaceFilter';
+    const hideHtml = RACE_FILTER_HIDE_OPTIONS.map(([key, label]) =>
+        `<label class="rslogRfCheck"><input type="checkbox" data-rf-hide="${key}"> ${escapeHtml(label)}</label>`).join('');
+    const trackHtml = TRACKS.map(t =>
+        `<label class="rslogRfCheck"><input type="checkbox" data-rf-track="${escapeHtml(t.name)}"> ${escapeHtml(t.name)}</label>`).join('');
+    root.innerHTML = `
+        <div id="rslogRfHead">
+            <span class="rslogRfTitle">Race Filter</span>
+            <span id="rslogRfStats" title="Visible races / all races in the list">–</span>
+            <button id="rslogRfFunnel" type="button" title="Enable or disable the filter">ON</button>
+            <button id="rslogRfHelp" type="button" title="Open the guide">?</button>
+            <button id="rslogRfGear" type="button" title="Settings">⚙</button>
+            <span id="rslogRfCaret">▼</span>
+        </div>
+        <div id="rslogRfBody">
+            <div class="rslogRfGroup"><strong title="Hide races of these kinds">Hide races</strong><span class="rslogRfWrap">${hideHtml}</span></div>
+            ${rangeField('Starts in (h)', 'rslogRfTimeStart', 'rslogRfTimeEnd', 0, 48)}
+            ${rangeField('Laps', 'rslogRfLapsMin', 'rslogRfLapsMax', 1, 100)}
+            ${rangeField('Max drivers', 'rslogRfDriversMin', 'rslogRfDriversMax', 2, 100)}
+            <div class="rslogRfGroup"><strong title="Show only the ticked tracks">Tracks <small>(none = all)</small></strong><span class="rslogRfWrap">${trackHtml}</span></div>
+            <div class="rslogRfGroup"><strong title="Show only races whose name contains this text">Name contains</strong><input id="rslogRfName" type="text" maxlength="60" autocomplete="off" spellcheck="false"></div>
+            <div class="rslogRfGroup"><strong title="Competition races ignore every other filter">Exemptions</strong><label class="rslogRfCheck"><input id="rslogRfExempt" type="checkbox"> Always show competitions</label></div>
+            <div class="rslogRfGroup"><strong title="Pick a slot, then Save the current filter or Load a saved one">Presets</strong><span class="rslogRfWrap">
+                <select id="rslogRfSlot"><option value="1">Slot 1</option><option value="2">Slot 2</option><option value="3">Slot 3</option></select>
+                <button id="rslogRfLoad" type="button">Load</button>
+                <button id="rslogRfSave" type="button">Save</button>
+                <button id="rslogRfReset" type="button">Reset</button></span></div>
+        </div>`;
+
+    const body = root.querySelector('#rslogRfBody');
+    const stored = GM_getValue(SETTING_FILTER_OPEN, null);
+    const open = stored === null || stored === undefined
+        ? !document.documentElement.classList.contains('rslogPdaMode')
+        : getBooleanSetting(SETTING_FILTER_OPEN, true);
+    const setOpen = isOpen => {
+        body.style.display = isOpen ? '' : 'none';
+        root.querySelector('#rslogRfCaret').textContent = isOpen ? '▼' : '▶';
+    };
+    setOpen(open);
+
+    root.querySelector('#rslogRfHead').addEventListener('click', event => {
+        if (event.target.closest('button')) return;
+        const isOpen = body.style.display === 'none';
+        GM_setValue(SETTING_FILTER_OPEN, isOpen);
+        setOpen(isOpen);
+    });
+    root.querySelector('#rslogRfFunnel').addEventListener('click', () => {
+        getRaceFilter().enabled = !getRaceFilter().enabled;
+        saveRaceFilter();
+        applyRaceFilter();
+    });
+    root.querySelector('#rslogRfGear').addEventListener('click', () => openPopup('settings'));
+    root.querySelector('#rslogRfHelp').addEventListener('click', () => openPopup('guide'));
+    body.addEventListener('input', event => {
+        if (event.target.matches('select')) return;
+        readRaceFilterFromDom(root);
+        saveRaceFilter();
+        applyRaceFilter();
+    });
+    body.addEventListener('change', event => {
+        if (event.target.matches('select')) return;
+        readRaceFilterFromDom(root);
+        writeRaceFilterToDom(root);
+        saveRaceFilter();
+        applyRaceFilter();
+    });
+    const slotValue = () => root.querySelector('#rslogRfSlot').value;
+    root.querySelector('#rslogRfSave').addEventListener('click', event => {
+        const presets = readJsonSetting(SETTING_FILTER_PRESETS, {});
+        presets[slotValue()] = { ...getRaceFilter(), enabled: true };
+        writeJsonSetting(SETTING_FILTER_PRESETS, presets);
+        event.currentTarget.textContent = 'Saved ✓';
+        setTimeout(() => { event.currentTarget.textContent = 'Save'; }, 1400);
+    });
+    root.querySelector('#rslogRfLoad').addEventListener('click', event => {
+        const preset = readJsonSetting(SETTING_FILTER_PRESETS, {})[slotValue()];
+        if (!preset) {
+            event.currentTarget.textContent = 'Empty';
+            setTimeout(() => { event.currentTarget.textContent = 'Load'; }, 1400);
+            return;
+        }
+        raceFilterState = normalizeRaceFilter(preset);
+        saveRaceFilter();
+        writeRaceFilterToDom(root);
+        applyRaceFilter();
+    });
+    root.querySelector('#rslogRfReset').addEventListener('click', () => {
+        raceFilterState = normalizeRaceFilter({});
+        saveRaceFilter();
+        writeRaceFilterToDom(root);
+        applyRaceFilter();
+    });
+    writeRaceFilterToDom(root);
+    return root;
+}
+
+function ensureRaceFilter() {
+    const wrap = document.querySelector('.custom-events-wrap');
+    if (!wrap) {
+        raceFilterListObserver?.disconnect();
+        raceFilterListObserver = null;
+        raceFilterList = null;
+        return;
+    }
+    if (!document.getElementById('rslogRaceFilter') && wrap.parentElement) {
+        wrap.parentElement.insertBefore(buildRaceFilterElement(), wrap);
+        applyRaceFilter();
+    }
+    const list = document.querySelector('.events-list');
+    if (list && list !== raceFilterList) {
+        raceFilterListObserver?.disconnect();
+        raceFilterList = list;
+        if (typeof MutationObserver === 'function') {
+            raceFilterListObserver = new MutationObserver(scheduleRaceFilterApply);
+            raceFilterListObserver.observe(list, { childList: true });
+        }
+        applyRaceFilter();
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Header bar, popups and theme
+// ═══════════════════════════════════════════════════════════════════════════════
+const SETTING_THEME_MODE = 'rslog_theme_mode';
+const SETTING_HIDE_NATIVE_DETAILS = 'rslog_hide_native_details';
+
+function applyHideNativeDetails() {
+    const on = getBooleanSetting(SETTING_HIDE_NATIVE_DETAILS, false);
+    const root = document.documentElement;
+    if (root && root.classList.contains('rslogHideRaceDetails') !== on) root.classList.toggle('rslogHideRaceDetails', on);
+}
+
+function getThemeMode() {
+    const mode = GM_getValue(SETTING_THEME_MODE, 'auto');
+    return ['auto', 'dark', 'light'].includes(mode) ? mode : 'auto';
+}
+
+function resolveTheme() {
+    const mode = getThemeMode();
+    if (mode !== 'auto') return mode;
+    if (document.body) return document.body.classList.contains('dark-mode') ? 'dark' : 'light';
+    return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function applyRaceToolsTheme() {
+    const light = resolveTheme() === 'light';
+    const root = document.documentElement;
+    if (root && root.classList.contains('rslogLight') !== light) root.classList.toggle('rslogLight', light);
+}
+
+// ─── Small DOM helpers ────────────────────────────────────────────────────────
+function popEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
+}
+
+function makeSegmented(options, current, onPick) {
+    const wrap = popEl('div', 'rslogSeg');
+    options.forEach(([value, label]) => {
+        const button = popEl('button', 'rslogSegBtn', label);
+        button.type = 'button';
+        if (value === current) button.classList.add('rslogSegOn');
+        button.addEventListener('click', () => {
+            wrap.querySelectorAll('.rslogSegBtn').forEach(b => b.classList.toggle('rslogSegOn', b === button));
+            onPick(value);
+        });
+        wrap.appendChild(button);
+    });
+    return wrap;
+}
+
+function makeSwitchRow(label, checked, onChange, title) {
+    const row = popEl('div', 'rslogPopRow');
+    if (title) row.title = title;
+    row.appendChild(popEl('span', '', label));
+    const sw = popEl('label', 'rslogPopSwitch');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = checked;
+    input.addEventListener('change', () => onChange(input.checked));
+    sw.append(input, popEl('span', 'rslogPopSlider'));
+    row.appendChild(sw);
+    return row;
+}
+
+function makePopButton(text, onClick, title, extraClass) {
+    const button = popEl('button', `rslogPopBtn${extraClass ? ` ${extraClass}` : ''}`, text);
+    button.type = 'button';
+    if (title) button.title = title;
+    button.addEventListener('click', onClick);
+    return button;
+}
+
+function setToolsStatus(message, type = '') {
+    const el = document.querySelector('.rslogPopup.rslogPopOpen .rslogPopStatus');
+    if (!el) return;
+    el.textContent = message;
+    el.className = `rslogPopStatus${type === 'success' ? ' rslogPopOk' : type === 'failure' ? ' rslogPopFail' : ''}`;
+}
+
+// ─── Popup framework ──────────────────────────────────────────────────────────
+let _popupKeyBound = false;
+
+function ensurePopup(id) {
+    let el = document.getElementById(`rslogPopup_${id}`);
+    if (el) return el;
+    el = popEl('div', 'rslogPopup');
+    el.id = `rslogPopup_${id}`;
+    el.innerHTML = `
+        <div class="rslogPopBackdrop"></div>
+        <div class="rslogPopPanel" role="dialog" aria-modal="true">
+            <div class="rslogPopHead"><span class="rslogPopTitle"></span><button class="rslogPopClose" type="button" aria-label="Close">✕</button></div>
+            <div class="rslogPopBody"></div>
+            <div class="rslogPopStatus"></div>
+        </div>`;
+    document.body.appendChild(el);
+    el.querySelector('.rslogPopBackdrop').addEventListener('click', closeAllPopups);
+    el.querySelector('.rslogPopClose').addEventListener('click', closeAllPopups);
+    if (!_popupKeyBound) {
+        _popupKeyBound = true;
+        document.addEventListener('keydown', event => { if (event.key === 'Escape') closeAllPopups(); });
+    }
+    return el;
+}
+
+function closeAllPopups() {
+    document.querySelectorAll('.rslogPopup.rslogPopOpen').forEach(el => {
+        el.classList.remove('rslogPopOpen');
+        el.querySelector('.rslogPopBody').textContent = '';   // also drops any typed API key
+    });
+    document.querySelectorAll('#rslogHeaderBar .rslogHdrBtn').forEach(b => b.classList.remove('rslogHdrOn'));
+}
+
+function openPopup(id) {
+    const def = POPUP_DEFS[id];
+    if (!def) return;
+    const wasOpen = document.getElementById(`rslogPopup_${id}`)?.classList.contains('rslogPopOpen');
+    closeAllPopups();
+    if (wasOpen) return;
+    const el = ensurePopup(id);
+    el.querySelector('.rslogPopTitle').textContent = def.title;
+    const body = el.querySelector('.rslogPopBody');
+    body.textContent = '';
+    el.classList.add('rslogPopOpen');
+    setToolsStatus('');
+    def.build(body);
+    document.querySelector(`#rslogHeaderBar .rslogHdrBtn[data-popup="${id}"]`)?.classList.add('rslogHdrOn');
+}
+
+function showToolsModal(openGuide) {
+    openPopup(openGuide === true ? 'guide' : 'garage');
+}
+
+// ─── Header bar (inside Torn's raceway header "freeSpace" element) ────────────
+const HEADER_BUTTONS = [
+    ['settings', `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`, 'Settings: theme, live speed, options'],
+    ['garage', `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"></path><circle cx="7" cy="17" r="2"></circle><path d="M9 17h6"></path><circle cx="17" cy="17" r="2"></circle></svg>`, 'Garage: all cars and cars per track'],
+    ['stats', `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>`, 'Statistics: records per track'],
+    ['guide', `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>`, 'Guide and Q&A']
+];
+
+function ensureHeaderBar() {
+    const host = document.querySelector('[class*="freeSpace___"]') || document.querySelector('[class*="freeSpace"]');
+    let bar = document.getElementById('rslogHeaderBar');
+    if (bar && host && !host.contains(bar)) { bar.remove(); bar = null; }
+    if (bar) return;
+    const anchor = host || document.querySelector('.content-title');
+    if (!anchor) return;
+    bar = popEl('div', 'rslogHeaderBar');
+    bar.id = 'rslogHeaderBar';
+    HEADER_BUTTONS.forEach(([id, icon, title]) => {
+        const button = popEl('button', 'rslogHdrBtn');
+        button.innerHTML = icon;
+        button.type = 'button';
+        button.dataset.popup = id;
+        button.title = title;
+        button.setAttribute('aria-label', title);
+        button.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); openPopup(id); });
+        bar.appendChild(button);
+    });
+    if (host) { host.classList.add('rslogFreeSpaceHost'); host.appendChild(bar); }
+    else anchor.insertAdjacentElement('afterend', bar);
+}
+
+// ─── Settings popup ───────────────────────────────────────────────────────────
+function buildSettingsPopup(body) {
+    body.appendChild(popEl('div', 'rslogPopH', 'Appearance'));
+    const hint = popEl('div', 'rslogPopHint');
+    const updateHint = () => {
+        hint.textContent = getThemeMode() === 'auto'
+            ? `Auto follows Torn's dark mode setting (currently ${resolveTheme()}).`
+            : `Forced ${getThemeMode()}, regardless of Torn's setting.`;
+    };
+    body.appendChild(makeSegmented([['auto', 'Auto'], ['dark', 'Dark'], ['light', 'Light']], getThemeMode(), value => {
+        GM_setValue(SETTING_THEME_MODE, value);
+        applyRaceToolsTheme();
+        updateHint();
+    }));
+    updateHint();
+    body.appendChild(hint);
+
+    buildApiKeySection(body);
+
+    body.appendChild(popEl('div', 'rslogPopH', 'Features'));
+    body.appendChild(makeSwitchRow('Record fireworks', getBooleanSetting(SETTING_FIREWORKS, true), checked => {
+        GM_setValue(SETTING_FIREWORKS, checked);
+    }, 'Burst of fireworks and a short message when you set a new speed or lap record (desktop only).'));
+    body.appendChild(makeSwitchRow('Car selector (cards on join pages)', carSelEnabled(), checked => {
+        GM_setValue(SETTING_CARSEL_ENABLED, checked);
+        resetCarSelector();
+    }, 'Shows your cars per track when you join a race'));
+    body.appendChild(makeSwitchRow("Hide Torn's race details row", getBooleanSetting(SETTING_HIDE_NATIVE_DETAILS, false), checked => {
+        GM_setValue(SETTING_HIDE_NATIVE_DETAILS, checked);
+        applyHideNativeDetails();
+    }, "Name, position, lap and completion. Only hidden visually; the logger still reads it."));
+    body.appendChild(popEl('div', 'rslogPopHint', `Racing Speed & Lap Logger v${SCRIPT_VERSION}. All settings are stored only on this device.`));
+}
+
+// ─── API key popup ────────────────────────────────────────────────────────────
+const API_KEY_CREATE_URL = 'https://www.torn.com/preferences.php#tab=api?step=addNewKey&title=RacingSpeedLapLogger&user=basic,enlistedcars,personalstats&racing=carupgrades,records';
+
+function setParticipantRsEnabled(on) {
+    GM_setValue(PARTICIPANT_RS_ENABLED_KEY, !!on);
+    participantRsGeneration += 1;
+    participantRsLastError = '';
+    clearParticipantRsQueue();
+    if (!on) removeParticipantRsBadges();
+    updateParticipantRsButton();
+    paintParticipantRsBadges();
+}
+
+function buildApiKeySection(body) {
+    body.appendChild(popEl('div', 'rslogPopH', 'API key'));
+    body.appendChild(popEl('div', 'rslogPopHint', 'One key powers everything: your cars and upgrades (car selector, ★ marker), racing skill badges and the global lap-record gap. Use "Create key" to get a custom key with exactly the access this script reads.'));
+    if (getCarSelKey() && !getBooleanSetting('rslog_key_has_records', false)) {
+        const warn = popEl('div', 'rslogPopFailText');
+        warn.style.fontWeight = '600';
+        warn.style.margin = '4px 0 8px';
+        warn.textContent = 'Your saved key may be missing access to racing records. The global lap gap needs it. Use Create key to make a new one with the right permissions, then Save and Verify.';
+        body.appendChild(warn);
+    }
+    const onPda = !!pdaApiKey();
+    let input = null;
+    if (onPda) {
+        body.appendChild(popEl('div', 'rslogPopOkText', 'Torn PDA supplies your API key automatically. Nothing to enter here.'));
+    } else {
+        const row = popEl('div', 'rslogPopKeyRow');
+        input = document.createElement('input');
+        input.type = 'password';
+        input.maxLength = 64;
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.placeholder = getCarSelKey() ? 'A key is saved. Type to replace it.' : 'Paste your API key';
+        const reveal = makePopButton('Show', () => {
+            input.type = input.type === 'password' ? 'text' : 'password';
+            reveal.textContent = input.type === 'password' ? 'Show' : 'Hide';
+        });
+        row.append(input, reveal);
+        body.appendChild(row);
+    }
+
+    const results = popEl('div', 'rslogVerifyList');
+    const actions = popEl('div', 'rslogPopActions');
+    if (!onPda) {
+        actions.appendChild(makePopButton('Create key', () => {
+            window.open(API_KEY_CREATE_URL, '_blank', 'noopener');
+            setToolsStatus('Torn opened in a new tab. Create the key there, copy it, paste it here and tap Save.');
+        }, 'Opens Torn with a custom key pre-filled with the access this script needs'));
+        actions.appendChild(makePopButton('Save', () => {
+            const typed = input.value.trim();
+            if (typed.length < 8) { setToolsStatus('Paste a valid API key first.', 'failure'); return; }
+            GM_setValue(SETTING_CARSEL_KEY, typed);
+            GM_setValue('rslog_key_has_records', false);
+            input.value = '';
+            input.placeholder = 'A key is saved. Type to replace it.';
+            carSelState.cars = null;
+            resetCarSelector();
+            participantRsGeneration += 1;
+            participantRsLastError = '';
+            clearParticipantRsQueue();
+            paintParticipantRsBadges();
+            setToolsStatus('Saved. Tap Verify to test it.', 'success');
+        }, 'Stores the key on this device', 'rslogPopPrimary'));
+    }
+    const verify = makePopButton('Verify', async () => {
+        const typed = input ? input.value.trim() : '';
+        const key = typed || getCarSelKey();
+        if (!key) { setToolsStatus('No key to verify yet.', 'failure'); return; }
+        verify.disabled = true;
+        results.textContent = '';
+        setToolsStatus('Testing the key with Torn…');
+        const checks = [
+            ['Your cars (user: enlistedcars)', () => tornApiV2Get('user', 'enlistedcars', key)],
+            ['Car upgrades (racing: carupgrades)', () => tornApiV2Get('racing', 'carupgrades', key)],
+            ['Racing skill (user: personalstats)', () => requestParticipantRacingSkill(null, key)],
+            ['Global track records (racing: records)', () => fetchGlobalRecordFor(TRACKS[0], 'A', key)]
+        ];
+        let failures = 0;
+        for (const [label, run] of checks) {
+            const line = popEl('div', 'rslogVerifyLine');
+            try { await run(); line.textContent = `✓ ${label}`; line.classList.add('rslogPopOkText'); }
+            catch (error) { failures += 1; line.textContent = `✗ ${label}: ${error?.message || 'failed'}`; line.classList.add('rslogPopFailText'); }
+            results.appendChild(line);
+        }
+        verify.disabled = false;
+        if (failures === 0) {
+            GM_setValue('rslog_key_has_records', true);
+            setToolsStatus(typed ? 'The key works. Tap Save to keep it.' : 'The saved key works.', 'success');
+        }
+        else setToolsStatus(`${failures} of ${checks.length} checks failed. Create the key with the Create key button to get the right access.`, 'failure');
+    }, 'Tests the key against Torn (the typed one, otherwise the saved one)');
+    actions.appendChild(verify);
+    body.appendChild(actions);
+    body.appendChild(results);
+    if (!onPda) {
+        body.appendChild(popEl('div', 'rslogPopHint', 'The key is stored only by your userscript manager on this device. You can have up to ten keys in Torn, so a dedicated one for this script is tidy.'));
+        body.appendChild(makePopButton('Remove saved key', () => {
+            GM_setValue(SETTING_CARSEL_KEY, '');
+            GM_setValue('rslog_key_has_records', false);
+            GM_setValue(PARTICIPANT_RS_API_KEY, '');
+            carSelState.cars = null;
+            resetCarSelector();
+            clearParticipantRsQueue();
+            if (input) input.placeholder = 'Paste your API key';
+            results.textContent = '';
+            setToolsStatus('Saved key removed.', 'success');
+        }, 'Deletes the saved key from this device'));
+    }
+}
+
+// ─── Known cars (read from the Cars tab / join pages) ─────────────────────────
+function loadKnownCars() {
+    const raw = readJsonSetting(SETTING_KNOWN_CARS, []);
+    return Array.isArray(raw) ? raw.filter(c => c && c.carId != null) : [];
+}
+
+function mergeKnownCars(cars) {
+    const map = new Map(loadKnownCars().map(c => [String(c.carId), c]));
+    cars.forEach(c => map.set(String(c.carId), { ...c, joinHref: '' }));
+    let list = Array.from(map.values());
+    if (carSelState.cars) {
+        const ids = new Set(carSelState.cars.filter(c => !c.is_removed).map(c => String(c.id)));
+        list = list.filter(c => ids.has(String(c.carId)));
+    }
+    try { writeJsonSetting(SETTING_KNOWN_CARS, list); } catch (_) { /* storage is optional */ }
+}
+
+function knownCarsAsApi() {
+    return loadKnownCars().map(c => ({
+        id: Number(c.carId), car_item_name: c.tornModel, car_name: c.tornCustomName, carClass: c.carClass
+    }));
+}
+
+let _bgCollectAt = 0;
+let _bgCollecting = false;
+function backgroundCollectCars() {
+    if (_bgCollecting || Date.now() - _bgCollectAt < 10 * 60 * 1000) return;
+    if (!document.querySelector('ul.enlist-list')) return;
+    _bgCollecting = true;
+    _bgCollectAt = Date.now();
+    collectJoinCars(`bg|${Date.now()}`).catch(() => {}).finally(() => { _bgCollecting = false; });
+}
+
+async function populateToolsTracks(force = false) {
+    const box = document.getElementById('rslogToolsTracks');
+    if (!box) return;
+    box.textContent = '';
+    let cars = [];
+    if (getCarSelKey()) {
+        try { cars = (await fetchEnlistedCars(force)).filter(c => !c.is_removed); }
+        catch (error) { setToolsStatus(error?.message || 'Could not load your cars.', 'failure'); }
+    }
+    if (!cars.length) {
+        cars = knownCarsAsApi();
+        if (cars.length) setToolsStatus('Showing cars seen on your Cars tab or last join page.');
+        else setToolsStatus('No cars known yet. Open the Cars tab or a race join page once, or add an API key.');
+    }
+    const offMap = readJsonSetting(SETTING_TRACK_CARS, {});
+    const lists = readJsonSetting(SETTING_TRACK_CAR_LISTS, {});
+    const labelOf = car => {
+        const cls = car.carClass || apiCarClass(car);
+        return `${cls ? `[${cls}] ` : ''}${carLabel(car)}`;
+    };
+    for (const track of TRACKS) {
+        let selected = Array.isArray(lists[track.id]) ? lists[track.id].map(String) : [];
+        if (!selected.length && Number(offMap[track.id]) > 0) selected = [String(offMap[track.id])];
+        const details = document.createElement('details');
+        details.className = 'rslogToolsDetails';
+        details.dataset.trackId = String(track.id);
+        const summary = document.createElement('summary');
+        const refreshSummary = () => {
+            const off = details.querySelector('input[data-off]')?.checked;
+            const n = details.querySelectorAll('input[data-car-id]:checked').length;
+            summary.textContent = `${track.name} — ${off ? 'off' : n ? `${n} car${n === 1 ? '' : 's'}` : 'auto'}`;
+        };
+        const list = document.createElement('div');
+        list.className = 'rslogToolsCarList';
+        const addCheck = (text, attrs, checked) => {
+            const label = document.createElement('label');
+            const input = document.createElement('input');
+            input.type = 'checkbox';
+            Object.entries(attrs).forEach(([k, v]) => { input.dataset[k] = v; });
+            input.checked = checked;
+            input.addEventListener('change', refreshSummary);
+            label.append(input, document.createTextNode(text));
+            list.appendChild(label);
+        };
+        addCheck('Off for this track (no suggestion)', { off: '1' }, offMap[track.id] === 0);
+        cars.forEach(car => addCheck(labelOf(car), { carId: String(car.id) }, selected.includes(String(car.id))));
+        selected.filter(id => !cars.some(c => String(c.id) === id)).forEach(id => addCheck(`Car #${id}`, { carId: id }, true));
+        details.append(summary, list);
+        refreshSummary();
+        box.appendChild(details);
+    }
+}
+
+// ─── Garage popup ─────────────────────────────────────────────────────────────
+function buildGarageAllCars(pane) {
+    let cls = 'ALL';
+    let sortKey = 'speedPts';
+    pane.appendChild(popEl('div', 'rslogPopHint', 'Every car the script has seen on your Cars tab or join pages. Open the Cars tab and tap Refresh to update it.'));
+    const bar = popEl('div', 'rslogPopBar');
+    bar.appendChild(makeSegmented(['ALL', 'A', 'B', 'C', 'D', 'E'].map(c => [c, c]), cls, value => { cls = value; render(); }));
+    const sort = document.createElement('select');
+    [['speedPts', 'Speed'], ['accelPts', 'Accel'], ['handlingPts', 'Handling'], ['brakingPts', 'Braking'],
+     ['dirtPts', 'Dirt'], ['tarmacPts', 'Tarmac'], ['safetyPts', 'Safety'], ['class', 'Class'], ['name', 'Name']]
+        .forEach(([value, label]) => { const o = document.createElement('option'); o.value = value; o.textContent = `Sort: ${label}`; sort.appendChild(o); });
+    sort.addEventListener('change', () => { sortKey = sort.value; render(); });
+    bar.appendChild(sort);
+    bar.appendChild(makePopButton('↺ Refresh', async () => {
+        if (!document.querySelector('ul.enlist-list')) {
+            setToolsStatus('Open the Cars tab (or a race join page) first so the script can read your cars.', 'failure');
+            return;
+        }
+        setToolsStatus('Reading your cars…');
+        try { await collectJoinCars(`manual|${Date.now()}`); setToolsStatus('Updated.', 'success'); render(); }
+        catch (error) { setToolsStatus(error?.message || 'Could not read your cars.', 'failure'); }
+    }, 'Re-reads your cars from the Cars tab'));
+    pane.appendChild(bar);
+    const grid = popEl('div', 'rslogGarageGrid');
+    pane.appendChild(grid);
+
+    function render() {
+        grid.textContent = '';
+        let cars = loadKnownCars();
+        if (!cars.length) {
+            grid.appendChild(popEl('div', 'rslogPopHint', 'No cars known yet. Open the Cars tab or a race join page once.'));
+            return;
+        }
+        if (cls !== 'ALL') cars = cars.filter(c => c.carClass === cls);
+        const order = 'ABCDE';
+        cars.sort((a, b) => {
+            if (sortKey === 'name') return String(a.tornModel).localeCompare(String(b.tornModel));
+            if (sortKey === 'class') return order.indexOf(a.carClass) - order.indexOf(b.carClass) || String(a.tornModel).localeCompare(String(b.tornModel));
+            return (b[sortKey] ?? -Infinity) - (a[sortKey] ?? -Infinity);
+        });
+        cars.forEach(car => grid.appendChild(makeGarageCard(car, null, false, true)));
+    }
+    render();
+}
+
+function buildGaragePerTrack(pane) {
+    pane.appendChild(popEl('div', 'rslogPopHint', 'Tap a track, tick the cars you want to see there, then Save. Open a race on that track to get them as cards. Nothing ticked means auto.'));
+    const tracks = popEl('div');
+    tracks.id = 'rslogToolsTracks';
+    pane.appendChild(tracks);
+    const actions = popEl('div', 'rslogPopActions');
+    actions.appendChild(makePopButton('Save', () => {
+        const offMap = {};
+        const lists = {};
+        tracks.querySelectorAll('details').forEach(details => {
+            const id = details.dataset.trackId;
+            if (details.querySelector('input[data-off]')?.checked) offMap[id] = 0;
+            const ids = Array.from(details.querySelectorAll('input[data-car-id]:checked')).map(i => i.dataset.carId);
+            if (ids.length) lists[id] = ids;
+        });
+        writeJsonSetting(SETTING_TRACK_CARS, offMap);
+        writeJsonSetting(SETTING_TRACK_CAR_LISTS, lists);
+        joinCarsCache.cars = null;
+        resetCarSelector();
+        setToolsStatus('Saved.', 'success');
+    }, 'Saves your cars for every track', 'rslogPopPrimary'));
+    actions.appendChild(makePopButton('Reload cars', () => {
+        setToolsStatus('Loading cars…');
+        populateToolsTracks(true).then(() => {
+            if (!document.querySelector('.rslogPopup.rslogPopOpen .rslogPopFail')) setToolsStatus('Cars reloaded.', 'success');
+        });
+    }, 'Fetches your enlisted cars again'));
+    pane.appendChild(actions);
+    populateToolsTracks();
+}
+
+function buildGaragePopup(body) {
+    const paneAll = popEl('div', 'rslogPane');
+    const paneTrack = popEl('div', 'rslogPane');
+    const panes = { all: paneAll, track: paneTrack };
+    const show = which => Object.entries(panes).forEach(([k, el]) => { el.style.display = k === which ? '' : 'none'; });
+    body.appendChild(makeSegmented([['track', 'Cars per track'], ['all', 'All cars']], 'track', show));
+    body.append(paneTrack, paneAll);
+    buildGaragePerTrack(paneTrack);
+    buildGarageAllCars(paneAll);
+    show('track');
+}
+
+// ─── Global track records (Torn API: racing/{trackId}/records?cat=A..E) ───────
+const GLOBAL_RECORDS_KEY = 'rslog_global_records';
+const GLOBAL_RECORDS_TTL_MS = 12 * 60 * 60 * 1000;
+const globalRecordState = { data: null, running: false, failedAt: new Map(), lastError: '' };
+
+function tornApiV2Raw(pathAndQuery, key) {
+    return new Promise((resolve, reject) => {
+        if (typeof GM_xmlhttpRequest !== 'function') {
+            reject(new Error('This userscript manager does not provide cross-domain API requests.'));
+            return;
+        }
+        GM_xmlhttpRequest({
+            method: 'GET',
+            url: `https://api.torn.com/v2/${pathAndQuery}`,
+            headers: { Authorization: `ApiKey ${key}` },
+            timeout: 15000,
+            onload: response => {
+                try {
+                    const json = JSON.parse(response.responseText);
+                    if (json?.error) {
+                        const error = new Error(json.error.error || 'Torn API error');
+                        error.code = Number(json.error.code) || 0;
+                        reject(error);
+                        return;
+                    }
+                    resolve(json);
+                } catch (error) { reject(error); }
+            },
+            onerror: () => reject(new Error('The Torn API request failed.')),
+            ontimeout: () => reject(new Error('The Torn API request timed out.'))
+        });
+    });
+}
+
+function loadGlobalRecords() {
+    if (!globalRecordState.data) {
+        const raw = readJsonSetting(GLOBAL_RECORDS_KEY, {});
+        globalRecordState.data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    }
+    return globalRecordState.data;
+}
+
+function extractRecordList(json) {
+    if (Array.isArray(json)) return json;
+    if (Array.isArray(json?.records)) return json.records;
+    if (json?.records && typeof json.records === 'object') {
+        const nested = Object.values(json.records).filter(Array.isArray).flat();
+        if (nested.length) return nested;
+    }
+    for (const value of Object.values(json || {})) if (Array.isArray(value)) return value;
+    return [];
+}
+
+function recordLapMs(record) {
+    if (!record || typeof record !== 'object') return 0;
+    for (const key of ['lap_time', 'laptime', 'lapTime', 'best_lap', 'bestLap', 'time']) {
+        const raw = record[key];
+        if (raw === undefined || raw === null || raw === '') continue;
+        if (typeof raw === 'string' && raw.includes(':')) {
+            const parts = raw.split(':').map(Number);
+            if (parts.every(Number.isFinite)) {
+                const seconds = parts.reduce((total, part) => total * 60 + part, 0);
+                if (seconds > 0) return Math.round(seconds * 1000);
+            }
+            continue;
+        }
+        const n = Number(raw);
+        if (Number.isFinite(n) && n > 0) return n >= 1000 ? Math.round(n) : Math.round(n * 1000);
+    }
+    return 0;
+}
+
+async function fetchGlobalRecordFor(track, cls, key) {
+    const json = await tornApiV2Raw(`racing/${track.id}/records?cat=${encodeURIComponent(cls)}&comment=RacingSpeedLapLogger`, key);
+    const list = extractRecordList(json);
+    const times = list.map(recordLapMs).filter(v => v > 0);
+    if (!times.length) {
+        throw new Error(list.length
+            ? `Unrecognised record fields: ${Object.keys(list[0] || {}).join(', ')}`
+            : 'No records in the response');
+    }
+    const lapMs = Math.min(...times);
+    const data = loadGlobalRecords();
+    data[`${track.id}|${cls}`] = { ts: Date.now(), lapMs };
+    try { writeJsonSetting(GLOBAL_RECORDS_KEY, data); } catch (_) { /* cache is optional */ }
+    return lapMs;
+}
+
+function globalRecordDiff(trackName, cls, userMs) {
+    const track = trackByName(trackName);
+    if (!track || !cls || !(userMs > 0)) return null;
+    const entry = loadGlobalRecords()[`${track.id}|${cls}`];
+    if (!entry || !(entry.lapMs > 0)) return null;
+    const diff = userMs - entry.lapMs;
+    return {
+        text: `${diff >= 0 ? '+' : '−'}${(Math.abs(diff) / 1000).toFixed(2)}s`,
+        title: `Global Class ${cls} record: ${formatLapTime(entry.lapMs)}`
+    };
+}
+
+function friendlyGlobalError(error) {
+    const code = Number(error?.code) || 0;
+    const message = String(error?.message || 'the request failed');
+    if (code === 16 || /access level|not high enough|permission|not allowed/i.test(message)) {
+        return 'your API key has no access to racing records. Create a new key with the Create key button in Settings (it now includes racing records).';
+    }
+    if (code === 2) return 'the API key is not valid.';
+    if (code === 5) return 'too many API requests. Try again in a minute.';
+    return message;
+}
+
+async function requestGlobalRecords(entries, onUpdate, body) {
+    const key = getCarSelKey();
+    if (!key || globalRecordState.running) return;
+    const popupOpen = () => body.isConnected && body.closest('.rslogPopup')?.classList.contains('rslogPopOpen');
+    const data = loadGlobalRecords();
+    const pairs = new Map();
+    entries.forEach(([k, d]) => {
+        if (!(d.bestLapMs > 0)) return;
+        const track = trackByName(d.track || k.split('|')[0]);
+        const cls = carClass(d.car);
+        if (!track || !cls) return;
+        const id = `${track.id}|${cls}`;
+        const cached = data[id];
+        if (cached && Date.now() - cached.ts < GLOBAL_RECORDS_TTL_MS) return;
+        if ((globalRecordState.failedAt.get(id) || 0) > Date.now() - 10 * 60 * 1000) return;
+        pairs.set(id, { track, cls });
+    });
+    if (!pairs.size) return;
+    globalRecordState.running = true;
+    globalRecordState.lastError = '';
+    setToolsStatus('Loading global lap records…');
+    try {
+        for (const [id, { track, cls }] of pairs) {
+            if (!popupOpen()) break;
+            try { await fetchGlobalRecordFor(track, cls, key); onUpdate(); }
+            catch (error) {
+                globalRecordState.failedAt.set(id, Date.now());
+                globalRecordState.lastError = `${friendlyGlobalError(error)} (${track.name}, class ${cls})`;
+            }
+            await new Promise(resolve => setTimeout(resolve, 350));
+        }
+    } finally {
+        globalRecordState.running = false;
+        if (popupOpen()) {
+            if (globalRecordState.lastError) {
+                setToolsStatus('Global lap records could not be loaded.', 'failure');
+                onUpdate();
+            } else setToolsStatus('');
+        }
+    }
+}
+
+// ─── Statistics popup ─────────────────────────────────────────────────────────
+function buildStatsPopup(body) {
+    const openTracks = new Set();
+
+    const statCell = (key, kind, text, date, onChange, extra) => {
+        const cell = popEl('div', 'rslogStatCell');
+        if (!text) { cell.appendChild(popEl('span', 'rslogStatNone', '—')); return cell; }
+        const value = popEl('div', 'rslogStatValue');
+        value.appendChild(popEl('span', 'rslogVal', text));
+        if (date) value.appendChild(popEl('span', 'rslogValDate', date));
+        if (extra) {
+            const diff = popEl('span', 'rslogValDiff', extra.text);
+            if (extra.title) diff.title = extra.title;
+            value.appendChild(diff);
+        }
+        const del = popEl('button', 'rslogDelBtn', '×');
+        del.type = 'button';
+        del.title = kind === 'speed' ? 'Delete this speed record' : 'Delete this lap record';
+        del.addEventListener('click', () => { deleteSingleRecord(key, kind); onChange(); });
+        cell.append(value, del);
+        return cell;
+    };
+
+    const render = () => {
+        const scrollTop = body.scrollTop;
+        body.textContent = '';
+        const entries = Object.entries(getSpeedLog())
+            .filter(([, d]) => d && typeof d === 'object' && (d.topSpeed > 0 || d.bestLapMs > 0));
+        body.appendChild(popEl('div', 'rslogPopH', 'Best per track'));
+        body.appendChild(popEl('div', 'rslogPopHint', 'Tap a track to see the best top speed and best lap of every car you have raced there. The small number under a lap is the gap to the global record of that car class.'));
+
+        const names = Array.from(new Set([...TRACKS.map(t => t.name), ...entries.map(([k, d]) => d.track || k.split('|')[0])]))
+            .sort((a, b) => a.localeCompare(b));
+        const list = popEl('div', 'rslogTrackList');
+        names.forEach(name => {
+            const rows = entries.filter(([k, d]) => (d.track || k.split('|')[0]) === name)
+                .sort((a, b) => (b[1].topSpeed || 0) - (a[1].topSpeed || 0));
+            if (!rows.length) {
+                const empty = popEl('div', 'rslogTrackEmpty');
+                empty.append(popEl('span', '', name), popEl('span', '', 'No records'));
+                list.appendChild(empty);
+                return;
+            }
+            const details = document.createElement('details');
+            details.className = 'rslogTrackItem';
+            details.open = openTracks.has(name);
+            details.addEventListener('toggle', () => { if (details.open) openTracks.add(name); else openTracks.delete(name); });
+
+            const bestSpeed = Math.max(...rows.map(([, d]) => d.topSpeed || 0));
+            const lapTimes = rows.map(([, d]) => d.bestLapMs || 0).filter(v => v > 0);
+            const bestLap = lapTimes.length ? Math.min(...lapTimes) : 0;
+            const summary = document.createElement('summary');
+            summary.appendChild(popEl('span', 'rslogTrackName', name));
+            summary.appendChild(popEl('span', 'rslogTrackMeta',
+                `${rows.length} car${rows.length === 1 ? '' : 's'} · ${bestSpeed > 0 ? `${bestSpeed.toFixed(2)} mph` : '—'} · ${bestLap ? formatLapTime(bestLap) : '—'}`));
+            details.appendChild(summary);
+
+            const head = popEl('div', 'rslogCarHead');
+            ['Car', 'Top speed', 'Best lap'].forEach(t => head.appendChild(popEl('span', '', t)));
+            details.appendChild(head);
+
+            rows.forEach(([key, d]) => {
+                const row = popEl('div', 'rslogCarRow');
+                const carCell = popEl('div', 'rslogCarCell');
+                if (d.car) {
+                    const img = document.createElement('img');
+                    img.src = d.car;
+                    img.alt = '';
+                    carCell.appendChild(img);
+                }
+                const nameEl = popEl('div', 'rslogCarName', carName(d.car) || 'Unknown car');
+                const cls = carClass(d.car);
+                if (cls) nameEl.appendChild(popEl('span', 'rslogValDate', `Class ${cls}`));
+                carCell.appendChild(nameEl);
+                row.appendChild(carCell);
+                row.appendChild(statCell(key, 'speed', d.topSpeed > 0 ? `${d.topSpeed.toFixed(2)} mph` : '', isoToDate(d.speedDate || d.date), render));
+                row.appendChild(statCell(key, 'lap', d.bestLapMs > 0 ? formatLapTime(d.bestLapMs) : '', isoToDate(d.lapDate || d.date), render,
+                    d.bestLapMs > 0 ? globalRecordDiff(name, carClass(d.car), d.bestLapMs) : null));
+                details.appendChild(row);
+            });
+            list.appendChild(details);
+        });
+        body.appendChild(list);
+        if (!getCarSelKey()) {
+            body.appendChild(popEl('div', 'rslogPopHint', 'Add your API key in Settings to see the gap to the global lap records.'));
+        } else if (globalRecordState.lastError) {
+            const errorRow = popEl('div', 'rslogPopRow');
+            errorRow.appendChild(popEl('span', 'rslogPopHint rslogPopFailText', `Global lap records unavailable: ${globalRecordState.lastError}`));
+            errorRow.appendChild(makePopButton('Retry', () => {
+                globalRecordState.failedAt.clear();
+                globalRecordState.lastError = '';
+                render();
+            }, 'Ask Torn for the global records again'));
+            body.appendChild(errorRow);
+        }
+
+        const actions = popEl('div', 'rslogPopActions');
+        actions.appendChild(makePopButton('⬇ Speeds CSV', () => { closeAllPopups(); downloadSpeedCsv(); }));
+        actions.appendChild(makePopButton('⬇ Laps CSV', () => { closeAllPopups(); downloadLapCsv(); }));
+        actions.appendChild(makePopButton('Copy speeds', () => { closeAllPopups(); showCsvModal(buildSpeedCsv(false), 'torn_top_speeds.csv'); }));
+        actions.appendChild(makePopButton('Copy laps', () => { closeAllPopups(); showCsvModal(buildLapCsv(false), 'torn_best_laps.csv'); }));
+        actions.appendChild(makePopButton('Clear all', () => {
+            if (!confirm('Clear ALL records?')) return;
+            saveSpeedLog({});
+            render();
+        }, 'Deletes every speed and lap record'));
+        body.appendChild(actions);
+        body.scrollTop = scrollTop;
+        requestGlobalRecords(entries, render, body);
+    };
+    render();
+}
+
+// ─── Guide popup ──────────────────────────────────────────────────────────────
+function buildGuidePopup(body) {
+    const guide = popEl('div', 'rslogGuide');
+    guide.innerHTML = `
+        <b>The header buttons</b>
+        <ul>
+            <li><b>Settings (gear):</b> theme, your API key, car selector and record fireworks.</li>
+            <li><b>Garage (car):</b> pick your cars per track, or browse every car you have seen.</li>
+            <li><b>Statistics (chart):</b> best speed and best lap of every car on every track, plus the gap to the global class record. Tap a track to open it.</li>
+            <li><b>Guide (book):</b> this page.</li>
+        </ul>
+        <b>Your cars on a track</b>
+        <ol>
+            <li>Open the Garage and go to Cars per track.</li>
+            <li>Tick the cars you want on that track, then Save.</li>
+            <li>Join a race on that track from the list. Your cars appear as cards at the top. Tap a card to join with that car.</li>
+        </ol>
+        <p>Nothing ticked means the script suggests one car (needs an API key). Tick Off to disable suggestions on that track.</p>
+        <b>Class-restricted races</b>
+        <p>If the race only allows certain classes, only your matching cars are shown.</p>
+        <b>Race Filter</b>
+        <p>On the custom race list, use the filter box. Leave Tracks empty to see all. You can save up to three presets.</p>
+        <b>Q & A</b>
+        <details class="rslogQa"><summary>Do I need an API key?</summary><p>Not to show the cars you already ticked. The key is needed for automatic suggestions, the ★ best-build marker, racing-skill badges and the global lap-record gap. Torn PDA supplies its own key.</p></details>
+        <details class="rslogQa"><summary>My key used to work but the lap gap is missing.</summary><p>Older keys often lack access to racing records. Open Settings, use Create key (it requests the right permissions), then Save and Verify. A red note appears in Settings while the saved key has not been confirmed for records access.</p></details>
+        <details class="rslogQa"><summary>What is the number under a best lap?</summary><p>The difference between your best lap and the global record for that track and car class. Example: +1.25s means you are 1.25 seconds off the record. Needs a key with records access; cached for 12 hours.</p></details>
+        <details class="rslogQa"><summary>What are the RS badges?</summary><p>Whole-number racing skill shown next to each driver. Toggle them with the RS button on the race toolbar. Values are cached for 24 hours.</p></details>
+        <details class="rslogQa"><summary>The icons are not in the header.</summary><p>They go into the free space in the raceway header. Reload the racing page. If Torn renamed that element they appear under the page title instead.</p></details>
+        <details class="rslogQa"><summary>Where is my data stored?</summary><p>Only in your userscript manager on this device. Nothing is sent except the Torn API requests the script makes.</p></details>
+        <details class="rslogQa"><summary>Where did the speed box over the map go?</summary><p>It is hidden. Live speed, session top and status are on the race toolbar. Full records are in Statistics.</p></details>
+        <p style="margin-top:12px;opacity:0.75;">Questions or suggestions? Message cowboyup [1496324].</p>`;
+    body.appendChild(guide);
+}
+
+const POPUP_DEFS = {
+    settings: { title: 'Settings', build: buildSettingsPopup },
+    garage:   { title: 'Garage', build: buildGaragePopup },
+    stats:    { title: 'Statistics', build: buildStatsPopup },
+    guide:    { title: 'Guide & Q&A', build: buildGuidePopup }
+};
+
+// ─── Full-precision racing skill in Torn's header banner ──────────────────────
+const fullSkillState = { value: null, at: 0, fetching: false };
+
+function ensureFullRacingSkill() {
+    const el = document.querySelector('.banner .skill');
+    if (!el) return;
+    const shown = parseFloat(el.textContent);
+    if (!Number.isFinite(shown)) return;
+
+    let level = readStoredNumber(RACING_SKILL_LEVEL_KEY);
+    if (level === null || Math.abs(level - shown) > 0.011) level = fullSkillState.value;
+    if (level !== null && Math.abs(level - shown) <= 0.011) {
+        const text = String(level);
+        if (el.textContent.trim() !== text) el.textContent = text;
+        el.dataset.rslogFull = '1';
+        return;
+    }
+    // Stored values are missing or stale: ask the API once a minute for the exact value.
+    const key = getCarSelKey() || getParticipantRsApiKey();
+    if (!key || fullSkillState.fetching || Date.now() - fullSkillState.at < 60000) return;
+    fullSkillState.fetching = true;
+    fullSkillState.at = Date.now();
+    requestParticipantRacingSkill(null, key)
+        .then(skill => { fullSkillState.value = skill; })
+        .catch(() => { /* keep Torn's rounded value */ })
+        .finally(() => { fullSkillState.fetching = false; });
+}
+
+// ─── Scheduler ────────────────────────────────────────────────────────────────
+let _raceToolsInterval = 0;
+
+function ensureRaceTools() {
+    if (!location.href.includes('sid=racing') || !document.body) return;
+    applyRaceToolsTheme();
+    applyHideNativeDetails();
+    ensureHeaderBar();
+    backgroundCollectCars();
+    ensureRaceFilter();
+    ensureCarSelector();
+    ensureFullRacingSkill();
+}
+
+function startRaceTools() {
+    if (_raceToolsInterval) return;
+    _raceToolsInterval = setInterval(() => {
+        try { ensureRaceTools(); } catch (error) { console.debug('[Racing Logger] Race Tools tick failed.', error); }
+    }, RACE_TOOLS_TICK_MS);
+}
+
 // ─── Cleanup ───────────────────────────────────────────────────────────────────
 function cleanupRaceState(preserveRaceData = false) {
     maybeClear();
@@ -2433,6 +4459,7 @@ let _raceHealthInterval = 0;
 let _currentHref = location.href;
 
 function checkRaceDom() {
+    ensureBoardExpand();
     if (location.href !== _currentHref) {
         _currentHref = location.href;
         if (!location.href.includes('sid=racing')) cleanupRaceState();
@@ -2467,6 +4494,73 @@ function checkRaceDom() {
 function watchForRaceStart() {
     if (_raceHealthInterval) return;
     _raceHealthInterval = setInterval(checkRaceDom, HEALTH_CHECK_MS);
+    startRaceTools();
+}
+
+
+// ─── Desktop leaderboard expand (native first 6 → all) ───────────────────────
+const SETTING_BOARD_ALL = 'rslog_board_all';
+let boardExpandAll = getBooleanSetting(SETTING_BOARD_ALL, false);
+
+function applyBoardExpand() {
+    const expand = boardExpandAll && !isPdaWebView();
+    document.documentElement.classList.toggle('rslogBoardAll', expand);
+    const box = document.getElementById('drivers-scrollbar');
+    if (box) {
+        if (expand) {
+            const overview = box.querySelector('#leaderBoard') || box.querySelector('.overview');
+            const full = overview ? overview.scrollHeight : box.scrollHeight;
+            const height = Math.max(full, box.scrollHeight) + 'px';
+            box.style.setProperty('height', height, 'important');
+            box.style.setProperty('max-height', 'none', 'important');
+            box.style.setProperty('overflow', 'visible', 'important');
+            box.querySelectorAll('.viewport, .overview').forEach(el => {
+                el.style.setProperty('height', height, 'important');
+                el.style.setProperty('max-height', 'none', 'important');
+                el.style.setProperty('overflow', 'visible', 'important');
+            });
+        } else {
+            box.style.removeProperty('height');
+            box.style.removeProperty('max-height');
+            box.style.removeProperty('overflow');
+            box.querySelectorAll('.viewport, .overview').forEach(el => {
+                el.style.removeProperty('height');
+                el.style.removeProperty('max-height');
+                el.style.removeProperty('overflow');
+            });
+        }
+    }
+    const btn = document.getElementById('rslogBoardExpand');
+    if (btn) {
+        btn.textContent = expand ? '▲' : '▼';
+        btn.setAttribute('aria-label', expand ? 'Show first 6 drivers' : 'Show all drivers');
+        btn.removeAttribute('title');
+    }
+}
+
+function ensureBoardExpand() {
+    if (isPdaWebView()) {
+        document.getElementById('rslogBoardExpand')?.remove();
+        return;
+    }
+    const info = document.getElementById('infoSpot');
+    const wrap = info?.parentElement?.querySelector('.track-info-wrap');
+    if (!info || !wrap) return;
+    let btn = document.getElementById('rslogBoardExpand');
+    if (!btn) {
+        btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'rslogBoardExpand';
+        btn.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            boardExpandAll = !boardExpandAll;
+            GM_setValue(SETTING_BOARD_ALL, boardExpandAll);
+            applyBoardExpand();
+        });
+        wrap.parentElement.insertBefore(btn, wrap);
+    }
+    applyBoardExpand();
 }
 
 let _initialized = false;
@@ -2482,6 +4576,7 @@ function init() {
         injectLobbyPanel();
     }
     watchForRaceStart();
+    ensureBoardExpand();
 }
 
 function bootstrapWhenReady() {
@@ -2495,3 +4590,58 @@ function bootstrapWhenReady() {
 }
 
 bootstrapWhenReady();
+
+
+// ─── Torn Script Hub registration ────────────────────────────────────────────
+function registerWithScriptHub() {
+    try {
+        document.dispatchEvent(new CustomEvent('torn-script-hub:register', {
+            detail: {
+                id: 'torn-pitstop',
+                name: 'Torn: Pitstop',
+                version: SCRIPT_VERSION,
+                icon: '🏁',
+                order: 50,
+                open: () => openPopup('settings'),
+                prefs: {
+                    fields: [
+                        { key: 'fireworks', type: 'toggle', label: 'Record fireworks', default: true },
+                        { key: 'carSelector', type: 'toggle', label: 'Car selector', default: true },
+                        { key: 'hideDetails', type: 'toggle', label: "Hide Torn's race details row", default: false },
+                        { key: 'theme', type: 'select', label: 'Theme', default: 'auto',
+                          options: [
+                              { value: 'auto', label: 'Auto' },
+                              { value: 'dark', label: 'Dark' },
+                              { value: 'light', label: 'Light' }
+                          ] }
+                    ],
+                    onSave: (values) => {
+                        if (typeof values.fireworks === 'boolean') GM_setValue(SETTING_FIREWORKS, values.fireworks);
+                        if (typeof values.carSelector === 'boolean') GM_setValue(SETTING_CARSEL_ENABLED, values.carSelector);
+                        if (typeof values.hideDetails === 'boolean') {
+                            GM_setValue(SETTING_HIDE_NATIVE_DETAILS, values.hideDetails);
+                            applyHideNativeDetails();
+                        }
+                        if (values.theme) {
+                            GM_setValue(SETTING_THEME_MODE, values.theme);
+                            applyRaceToolsTheme();
+                        }
+                    },
+                    values: {
+                        fireworks: getBooleanSetting(SETTING_FIREWORKS, true),
+                        carSelector: carSelEnabled(),
+                        hideDetails: getBooleanSetting(SETTING_HIDE_NATIVE_DETAILS, false),
+                        theme: getThemeMode()
+                    }
+                }
+            }
+        }));
+    } catch (_) { /* hub not present */ }
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', registerWithScriptHub, { once: true });
+} else {
+    registerWithScriptHub();
+}
+document.addEventListener('torn-script-hub:ready', registerWithScriptHub);
