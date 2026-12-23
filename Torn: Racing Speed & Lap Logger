@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.15.9-pda
+// @version      2.16.0-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.15.9-pda';
+const SCRIPT_VERSION = '2.16.0-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -965,6 +965,36 @@ GM_addStyle(`
     html.rslogLight .rslogPopup { --pp-bg: #ffffff; --pp-border: rgba(0,0,0,0.15); --pp-color: #222; --pp-input-bg: rgba(0,0,0,0.04); --pp-input-border: rgba(0,0,0,0.18); --pp-input-focus: rgba(0,0,0,0.45); --pp-btn-bg: rgba(0,0,0,0.06); --pp-btn-border: rgba(0,0,0,0.18); --pp-btn-hover: rgba(0,0,0,0.13); --pp-ok: #16a34a; --pp-fail: #dc2626; --pp-warn: #d97706; --pp-info: #0369a1; }
     .rslogPopup.rslogPopOpen { display: flex; }
     .rslogPopBackdrop { position: absolute; inset: 0; background: rgba(0,0,0,0.45); }
+    #rslogPopup_mechanic .rslogPopPanel { width: min(620px, calc(100vw - 24px)); }
+    #rslogPopup_mechanic .rslogPopBody { gap: 10px; }
+    .rslogMechanicIntro { font-size: 11px; opacity: .7; line-height: 1.45; }
+    .rslogMechanicControls { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(230px, 1.5fr); gap: 8px; align-items: end; }
+    .rslogMechanicField { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .rslogMechanicField label { font-size: 10px; opacity: .65; }
+    .rslogMechanicField select { width: 100%; min-height: 32px; }
+    .rslogMechanicClasses { display: flex; flex-wrap: wrap; gap: 4px; }
+    .rslogMechanicClasses .rslogSegBtn { flex: 1 1 42px; }
+    .rslogMechanicCard { border: 1px solid var(--pp-border); border-radius: 7px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .rslogMechanicCarHead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .rslogMechanicCarName { font-size: 15px; font-weight: 700; }
+    .rslogMechanicBadge { font-size: 10px; border: 1px solid var(--pp-border); border-radius: 10px; padding: 2px 7px; white-space: nowrap; }
+    .rslogMechanicSetup { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    .rslogMechanicPart { padding: 7px 8px; border-radius: 5px; background: var(--pp-input-bg); min-width: 0; }
+    .rslogMechanicPart b { display: block; font-size: 10px; opacity: .65; margin-bottom: 2px; }
+    .rslogMechanicPart span { font-size: 11px; font-weight: 600; }
+    .rslogMechanicPriority { display: flex; flex-direction: column; gap: 6px; }
+    .rslogMechanicPriorityRow { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 7px; align-items: start; }
+    .rslogMechanicPriorityNo { width: 20px; height: 20px; border: 1px solid var(--pp-border); border-radius: 50%; display: grid; place-items: center; font-size: 10px; font-weight: 700; }
+    .rslogMechanicPriorityText b { display: block; font-size: 11px; }
+    .rslogMechanicPriorityText span { display: block; font-size: 10px; opacity: .65; }
+    .rslogMechanicNotice { border-left: 3px solid var(--pp-warn); padding: 6px 8px; background: var(--pp-input-bg); font-size: 10px; line-height: 1.45; }
+    .rslogMechanicSources { display: flex; flex-wrap: wrap; gap: 10px; font-size: 10px; }
+    .rslogMechanicSources a { color: var(--pp-info); text-decoration: underline; }
+    .rslogPdaMode #rslogPopup_mechanic .rslogPopPanel { width: min(560px, calc(100vw - 12px)); max-height: min(90vh, 850px); }
+    .rslogPdaMode .rslogMechanicControls { grid-template-columns: 1fr; }
+    .rslogPdaMode .rslogMechanicField select { min-height: 40px; font-size: 14px; }
+    .rslogPdaMode .rslogMechanicClasses .rslogSegBtn { min-height: 36px; }
+    .rslogPdaMode .rslogMechanicSetup { grid-template-columns: 1fr 1fr; }
     .rslogPopPanel { position: relative; display: flex; flex-direction: column; width: min(400px, calc(100vw - 12px)); max-height: min(82vh, 720px); box-sizing: border-box; border: 1px solid var(--pp-border); border-radius: 8px; background: var(--pp-bg); color: var(--pp-color); box-shadow: 0 6px 20px rgba(0,0,0,0.5); overflow: hidden; }
     .rslogPopHead { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-bottom: 1px solid rgba(128,128,128,0.25); }
     .rslogPopTitle { font-size: 12px; font-weight: 600; letter-spacing: 0.02em; }
@@ -3777,6 +3807,7 @@ const HEADER_BUTTONS = [
     ['settings', `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>`, 'Settings: theme, live speed, options'],
     ['garage', `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"></path><circle cx="7" cy="17" r="2"></circle><path d="M9 17h6"></path><circle cx="17" cy="17" r="2"></circle></svg>`, 'Garage: all cars and cars per track'],
     ['stats', `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>`, 'Statistics: records per track'],
+    ['mechanic', `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.7 6.3a5 5 0 0 0-6.4 6.4L3 18a2.1 2.1 0 0 0 3 3l5.3-5.3a5 5 0 0 0 6.4-6.4l-3 3-3-3z"></path></svg>`, 'Mechanic: track cars and upgrade advice'],
     ['guide', `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path></svg>`, 'Guide and Q&A']
 ];
 
@@ -4393,6 +4424,150 @@ function buildStatsPopup(body) {
     render();
 }
 
+// ─── Mechanic: track-specific car and upgrade advisor ────────────────────────
+// The Class A table reuses the established track recommendations above. Mudpit
+// also includes the current class leaders supplied by the Pitstop maintainer.
+// Lower-class entries are deliberately not guessed where no verified leader
+// or exact setup has been recorded yet.
+const MECHANIC_CLASS_LEADERS = {
+    'Mudpit': {
+        A: { car: 'Edomondo NSX', source: 'Current Class A lap-record holder', setup: null },
+        B: { car: 'Colina Tanprice', source: 'Current Class B lap-record holder', setup: { gearbox: 'long ratio', turbo: 'Stage 3 Turbo', surface: 'dirt' } },
+        C: { car: 'Volt RS', source: 'Current Class C lap-record holder', setup: null },
+        D: { car: 'Bavaria X5', source: 'Current Class D lap-record holder', setup: null },
+        E: { car: 'Vita Bravo', source: 'Current Class E lap-record holder', setup: null }
+    }
+};
+
+function mechanicTrackSurface(trackName) {
+    return RECOMMENDATIONS[trackName]?.surface
+        || (['Parkland', 'Two Islands', 'Mudpit', 'Hammerhead', 'Stone Park'].includes(trackName) ? 'dirt' : 'tarmac');
+}
+
+function buildMechanicPopup(body) {
+    let selectedTrack = 'Mudpit';
+    let selectedClass = 'A';
+
+    const render = () => {
+        body.textContent = '';
+        body.appendChild(popEl('div', 'rslogMechanicIntro',
+            'Choose a track and racing class. Recommendations are track-specific; a lower-class car is a valid target in its own right. This panel is independent of Statistics.'));
+
+        const controls = popEl('div', 'rslogMechanicControls');
+        const trackField = popEl('div', 'rslogMechanicField');
+        trackField.appendChild(popEl('label', '', 'TRACK'));
+        const trackSelect = document.createElement('select');
+        TRACKS.forEach(track => {
+            const option = document.createElement('option');
+            option.value = track.name;
+            option.textContent = track.name;
+            option.selected = track.name === selectedTrack;
+            trackSelect.appendChild(option);
+        });
+        trackSelect.addEventListener('change', () => { selectedTrack = trackSelect.value; render(); });
+        trackField.appendChild(trackSelect);
+        controls.appendChild(trackField);
+
+        const classField = popEl('div', 'rslogMechanicField');
+        classField.appendChild(popEl('label', '', 'RACING CLASS'));
+        const classButtons = makeSegmented(
+            [['A', 'Class A'], ['B', 'Class B'], ['C', 'Class C'], ['D', 'Class D'], ['E', 'Class E']],
+            selectedClass,
+            value => { selectedClass = value; render(); }
+        );
+        classButtons.classList.add('rslogMechanicClasses');
+        classField.appendChild(classButtons);
+        controls.appendChild(classField);
+        body.appendChild(controls);
+
+        const surface = mechanicTrackSurface(selectedTrack);
+        const classData = MECHANIC_CLASS_LEADERS[selectedTrack]?.[selectedClass] || null;
+        const general = RECOMMENDATIONS[selectedTrack];
+        let car = classData?.car || (selectedClass === 'A' ? general?.car : null);
+        let setup = classData?.setup || (selectedClass === 'A' ? general : null);
+        const isMudpitRecord = Boolean(classData);
+        const card = popEl('div', 'rslogMechanicCard');
+
+        if (!car) {
+            card.appendChild(popEl('div', 'rslogMechanicCarName', `Class ${selectedClass} recommendation not verified yet`));
+            card.appendChild(popEl('div', 'rslogMechanicIntro',
+                `We have not entered a reliable ${selectedClass}-class leader for ${selectedTrack} yet. Pitstop will not substitute a Class A car or invent a lower-class recommendation. This class will be added when a current record or tested setup is available.`));
+        } else {
+            const head = popEl('div', 'rslogMechanicCarHead');
+            head.appendChild(popEl('div', 'rslogMechanicCarName', car));
+            head.appendChild(popEl('span', 'rslogMechanicBadge', `CLASS ${selectedClass}`));
+            card.appendChild(head);
+            card.appendChild(popEl('div', 'rslogMechanicIntro',
+                classData?.source || 'Best-known Class A track recommendation from the consolidated community racing guide.'));
+            const setupGrid = popEl('div', 'rslogMechanicSetup');
+            const parts = [
+                ['Surface', surface === 'dirt' ? 'Dirt track' : 'Tarmac track'],
+                ['Tyres', surface === 'dirt' ? 'Rally Tyres' : 'Track Tyres'],
+                ['Suspension', surface === 'dirt' ? 'Group N Rally Suspension' : 'Adjustable Coil-over Suspension'],
+                ['Gearbox', setup?.gearbox ? ` ${setup.gearbox} · ${surface === 'dirt' ? 'Rally Gearbox' : 'Paddle Shift Gearbox'}`.trim() : 'Needs confirmation'],
+                ['Turbo', setup?.turbo ? (setup.turbo === 't2' ? 'Stage 2 Turbo' : setup.turbo === 't3' ? 'Stage 3 Turbo' : setup.turbo) : 'Needs confirmation'],
+                ['Engine remap', 'Stage 3 Remap']
+            ];
+            parts.forEach(([label, value]) => {
+                const part = popEl('div', 'rslogMechanicPart');
+                part.appendChild(popEl('b', '', label));
+                part.appendChild(popEl('span', '', value));
+                setupGrid.appendChild(part);
+            });
+            card.appendChild(setupGrid);
+
+            const priorityTitle = popEl('div', 'rslogPopH', 'Upgrade priorities');
+            card.appendChild(priorityTitle);
+            const priorities = popEl('div', 'rslogMechanicPriority');
+            const priorityItems = [
+                ['Fit the correct tyres', surface === 'dirt' ? 'Rally Tyres for dirt tracks.' : 'Track Tyres for tarmac tracks.'],
+                ['Match the suspension', surface === 'dirt' ? 'Group N Rally Suspension.' : 'Adjustable Coil-over Suspension.'],
+                ['Choose the correct gearbox', setup?.gearbox ? `${surface === 'dirt' ? 'Rally' : 'Paddle Shift'} Gearbox, ${setup.gearbox}.` : 'The exact ratio for this car and track still needs confirmation.'],
+                ['Install the recommended turbo', setup?.turbo ? (setup.turbo === 't2' ? 'Stage 2 Turbo for this track.' : 'Stage 3 Turbo for this track.') : 'Turbo stage is not confirmed for this car/track combination.'],
+                ['Finish with Stage 3 Remap', 'Recommended in the consolidated guide after the main track-specific parts.']
+            ];
+            priorityItems.forEach(([title, detail], index) => {
+                const row = popEl('div', 'rslogMechanicPriorityRow');
+                row.appendChild(popEl('span', 'rslogMechanicPriorityNo', String(index + 1)));
+                const text = popEl('div', 'rslogMechanicPriorityText');
+                text.append(popEl('b', '', title), popEl('span', '', detail));
+                row.appendChild(text);
+                priorities.appendChild(row);
+            });
+            card.appendChild(priorities);
+
+            if (!setup) {
+                card.appendChild(popEl('div', 'rslogMechanicNotice',
+                    'The car recommendation is known, but its exact gearbox ratio and turbo stage have not yet been verified. The surface-specific tyres and suspension above are a baseline, not a claim that the full build is record-proven.'));
+            } else if (isMudpitRecord && selectedClass === 'B') {
+                card.appendChild(popEl('div', 'rslogMechanicNotice',
+                    'The Mudpit Class B setup is based on the consolidated racing guide. The other Mudpit class leaders are currently recorded by car only; their exact part combinations still need confirmation.'));
+            }
+        }
+        body.appendChild(card);
+
+        const warning = popEl('div', 'rslogMechanicNotice',
+            'Racing upgrades are permanent once fitted. Replacing a part costs Racing Points again, so confirm the car and track setup before spending. A record-holder car is not automatically the best beginner investment.');
+        body.appendChild(warning);
+
+        const sources = popEl('div', 'rslogMechanicSources');
+        const wiki = popEl('a', '', 'Torn Raceway wiki');
+        wiki.href = 'https://wiki.torn.com/wiki/Raceway';
+        wiki.target = '_blank'; wiki.rel = 'noopener noreferrer';
+        const cars = popEl('a', '', 'Torn Cars wiki');
+        cars.href = 'https://wiki.torn.com/wiki/Cars';
+        cars.target = '_blank'; cars.rel = 'noopener noreferrer';
+        const guide = popEl('a', '', 'Community racing guide & setups');
+        guide.href = 'https://tornindex.com/guides/racing/';
+        guide.target = '_blank'; guide.rel = 'noopener noreferrer';
+        sources.append(wiki, cars, guide);
+        body.appendChild(sources);
+        body.appendChild(popEl('div', 'rslogMechanicIntro',
+            'Class A recommendations are based on community-tested track builds. Mudpit class leaders A–E are the current record-holder list supplied for this project. Recommendations should be reviewed as records change.'));
+    };
+    render();
+}
+
 // ─── Guide popup ──────────────────────────────────────────────────────────────
 function buildGuidePopup(body) {
     const guide = popEl('div', 'rslogGuide');
@@ -4402,6 +4577,7 @@ function buildGuidePopup(body) {
             <li><b>Settings (gear):</b> theme, your API key, car selector and record fireworks.</li>
             <li><b>Garage (car):</b> pick your cars per track, or browse every car you have seen.</li>
             <li><b>Statistics (chart):</b> best speed and best lap of every car on every track, plus the gap to the global class record. Tap a track to open it.</li>
+            <li><b>Mechanic (wrench):</b> track-specific car recommendations and upgrade setups, separate from Statistics.</li>
             <li><b>Guide (book):</b> this page.</li>
         </ul>
         <b>Your cars on a track</b>
@@ -4431,6 +4607,7 @@ const POPUP_DEFS = {
     settings: { title: 'Settings', build: buildSettingsPopup },
     garage:   { title: 'Garage', build: buildGaragePopup },
     stats:    { title: 'Statistics', build: buildStatsPopup },
+    mechanic: { title: 'Mechanic — car & upgrade advisor', build: buildMechanicPopup },
     guide:    { title: 'Guide & Q&A', build: buildGuidePopup }
 };
 
