@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.16.4-pda
+// @version      2.17.0-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.16.4-pda';
+const SCRIPT_VERSION = '2.17.0-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -977,6 +977,14 @@ GM_addStyle(`
     .rslogMechanicRecommendedCar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 8px; border: 1px solid var(--pp-border); border-radius: 5px; }
     .rslogMechanicRecommendedCar strong { font-size: 12px; }
     .rslogMechanicRecommendedCar span { font-size: 10px; opacity: .65; }
+    .rslogMechanicGarageActions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .rslogMechanicGarageList { display: flex; flex-direction: column; gap: 7px; }
+    .rslogMechanicGarageRow { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--pp-border); border-radius: 5px; }
+    .rslogMechanicGarageHead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+    .rslogMechanicGarageHead strong { font-size: 11px; }
+    .rslogMechanicGarageHead span { font-size: 10px; opacity: .65; }
+    .rslogMechanicInstalled { display: flex; flex-wrap: wrap; gap: 5px; }
+    .rslogMechanicPartChip { padding: 3px 6px; border-radius: 4px; background: var(--pp-input-bg); font-size: 10px; }
     .rslogMechanicControls { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(230px, 1.5fr); gap: 8px; align-items: end; }
     .rslogMechanicField { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .rslogMechanicField label { font-size: 10px; opacity: .65; }
@@ -2898,9 +2906,9 @@ async function fetchEnlistedCars(force = false, keyOverride = '') {
     return promise;
 }
 
-async function fetchUpgradeCatalog() {
+async function fetchUpgradeCatalog(force = false) {
     const cached = readJsonSetting(CARSEL_UPGRADE_CACHE, null);
-    if (cached?.upgrades?.length && Date.now() - Number(cached.ts || 0) < CARSEL_UPGRADE_TTL_MS) {
+    if (!force && cached?.upgrades?.length && Date.now() - Number(cached.ts || 0) < CARSEL_UPGRADE_TTL_MS) {
         return new Map(cached.upgrades.map(u => [u.id, u]));
     }
     const json = await tornApiV2Get('racing', 'carupgrades', getCarSelKey());
@@ -4524,11 +4532,40 @@ function mechanicTrackSurface(trackName) {
         || (['Parkland', 'Two Islands', 'Mudpit', 'Hammerhead', 'Stone Park'].includes(trackName) ? 'dirt' : 'tarmac');
 }
 
+function mechanicGarageClass(car) {
+    return apiCarClass(car) || String(car?.class || car?.car_class || '').match(/[A-E]/i)?.[0]?.toUpperCase() || '';
+}
+
+function mechanicUpgradeForPart(partId, catalog) {
+    const wanted = String(partId);
+    for (const [id, upgrade] of catalog.entries()) {
+        if (String(id) === wanted) return upgrade;
+    }
+    return null;
+}
+
 function buildMechanicPopup(body) {
     let selectedTrack = 'Mudpit';
     let selectedClass = 'A';
     let recordState = { token: '', loading: false, error: '', records: [] };
+    let garageState = { loading: false, error: '', cars: [], catalog: new Map(), loadedAt: 0 };
     let requestSequence = 0;
+    let garageRequestSequence = 0;
+
+    const loadGarage = async (force = false) => {
+        const sequence = ++garageRequestSequence;
+        garageState = { ...garageState, loading: true, error: '' };
+        render();
+        try {
+            const [cars, catalog] = await Promise.all([fetchEnlistedCars(force), fetchUpgradeCatalog(force)]);
+            if (sequence !== garageRequestSequence) return;
+            garageState = { loading: false, error: '', cars: Array.isArray(cars) ? cars : [], catalog, loadedAt: Date.now() };
+        } catch (error) {
+            if (sequence !== garageRequestSequence) return;
+            garageState = { ...garageState, loading: false, error: error?.message || 'Could not read your garage.' };
+        }
+        render();
+    };
 
     const uniqueRecordCars = records => {
         const seen = new Set();
@@ -4622,6 +4659,61 @@ function buildMechanicPopup(body) {
                 'Bypasses the local one-hour cache and asks Torn for this track and class again.'));
         }
         body.appendChild(recordCard);
+
+        const garageCard = popEl('div', 'rslogMechanicCard');
+        garageCard.appendChild(popEl('div', 'rslogPopH', 'Your garage · enlisted cars and fitted upgrades'));
+        const garageActions = popEl('div', 'rslogMechanicGarageActions');
+        garageActions.appendChild(popEl('span', 'rslogMechanicIntro',
+            garageState.loadedAt ? `Updated ${new Date(garageState.loadedAt).toLocaleTimeString()}` : 'Read directly from your Torn garage.'));
+        garageActions.appendChild(makePopButton(garageState.loading ? 'Refreshing…' : 'Refresh garage',
+            () => { if (!garageState.loading) loadGarage(true); }, 'Refresh enlisted cars and the upgrade catalog from Torn'));
+        garageCard.appendChild(garageActions);
+        if (garageState.loading) {
+            garageCard.appendChild(popEl('div', 'rslogMechanicIntro', 'Scanning enlisted cars and installed parts…'));
+        } else if (garageState.error) {
+            garageCard.appendChild(popEl('div', 'rslogMechanicNotice', garageState.error));
+        } else if (!getCarSelKey()) {
+            garageCard.appendChild(popEl('div', 'rslogMechanicIntro', 'Add a Public API key with user:enlistedcars and racing:carupgrades access to scan your garage.'));
+        } else {
+            const matchingCars = garageState.cars.filter(car => mechanicGarageClass(car) === selectedClass);
+            garageCard.appendChild(popEl('div', 'rslogMechanicIntro',
+                `${matchingCars.length} enlisted Class ${selectedClass} car(s) found · ${garageState.cars.length} total enlisted.`));
+            if (!matchingCars.length) {
+                garageCard.appendChild(popEl('div', 'rslogMechanicNotice',
+                    `You do not currently have an enlisted Class ${selectedClass} car. The recommendation below is therefore a buy/enlist decision, not an upgrade to an existing car.`));
+            } else {
+                const list = popEl('div', 'rslogMechanicGarageList');
+                matchingCars.forEach(car => {
+                    const row = popEl('div', 'rslogMechanicGarageRow');
+                    const head = popEl('div', 'rslogMechanicGarageHead');
+                    head.appendChild(popEl('strong', '', car.car_item_name || car.car_name || 'Unknown car'));
+                    head.appendChild(popEl('span', '', car.car_name ? `“${car.car_name}”` : `#${car.id ?? '?'}`));
+                    row.appendChild(head);
+                    const installed = (Array.isArray(car.parts) ? car.parts : [])
+                        .map(id => mechanicUpgradeForPart(id, garageState.catalog)).filter(Boolean);
+                    if (installed.length) {
+                        const parts = popEl('div', 'rslogMechanicInstalled');
+                        installed.forEach(part => parts.appendChild(popEl('span', 'rslogMechanicPartChip', part.name || `Upgrade #${part.id}`)));
+                        row.appendChild(parts);
+                    } else {
+                        row.appendChild(popEl('div', 'rslogMechanicIntro', 'No installed upgrades reported by Torn.'));
+                    }
+                    const installedSubs = new Set(installed.map(part => String(part.subcategory || '').toLowerCase()));
+                    const coreCategories = ['tyres', 'suspension', 'gearbox', 'turbo'];
+                    const missing = coreCategories.filter(category => !installedSubs.has(category));
+                    row.appendChild(popEl('div', 'rslogMechanicIntro', missing.length
+                        ? `No fitted part found for: ${missing.join(', ')}.`
+                        : 'Tyres, suspension, gearbox and turbo are all represented in the fitted-parts data.'));
+                    list.appendChild(row);
+                });
+                garageCard.appendChild(list);
+            }
+            if (!garageState.catalog.size) {
+                garageCard.appendChild(popEl('div', 'rslogMechanicNotice',
+                    'Torn returned your enlisted cars, but no upgrade catalog entries were available. Fitted part IDs cannot yet be translated into names.'));
+            }
+        }
+        body.appendChild(garageCard);
 
         const surface = mechanicTrackSurface(selectedTrack);
         const classData = MECHANIC_CLASS_LEADERS[selectedTrack]?.[selectedClass] || null;
@@ -4724,6 +4816,7 @@ function buildMechanicPopup(body) {
 
     render();
     loadRecords();
+    loadGarage();
 }
 // ─── Guide popup ──────────────────────────────────────────────────────────────
 function buildGuidePopup(body) {
