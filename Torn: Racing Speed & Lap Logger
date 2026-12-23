@@ -4637,7 +4637,7 @@ function buildMechanicPopup(body) {
     let selectedTrack = 'Mudpit';
     let selectedClass = 'A';
     let recordState = { token: '', loading: false, error: '', records: [] };
-    let garageState = { loading: false, error: '', cars: [], catalog: new Map(), carSpecs: [], loadedAt: 0 };
+    let garageState = { loading: false, error: '', carSpecsError: '', cars: [], catalog: new Map(), carSpecs: [], loadedAt: 0 };
     let requestSequence = 0;
     let garageRequestSequence = 0;
 
@@ -4646,11 +4646,14 @@ function buildMechanicPopup(body) {
         garageState = { ...garageState, loading: true, error: '' };
         render();
         try {
+            let carSpecsError = '';
             const [cars, catalog, carSpecs] = await Promise.all([
-                fetchEnlistedCars(force), fetchUpgradeCatalog(force), fetchMechanicCarCatalog(force)
+                fetchEnlistedCars(force),
+                fetchUpgradeCatalog(force),
+                fetchMechanicCarCatalog(force).catch(error => { carSpecsError = error?.message || 'Car specifications are unavailable.'; return []; })
             ]);
             if (sequence !== garageRequestSequence) return;
-            garageState = { loading: false, error: '', cars: Array.isArray(cars) ? cars : [], catalog, carSpecs, loadedAt: Date.now() };
+            garageState = { loading: false, error: '', carSpecsError, cars: Array.isArray(cars) ? cars : [], catalog, carSpecs, loadedAt: Date.now() };
         } catch (error) {
             if (sequence !== garageRequestSequence) return;
             garageState = { ...garageState, loading: false, error: error?.message || 'Could not read your garage.' };
@@ -4826,7 +4829,9 @@ function buildMechanicPopup(body) {
         card.appendChild(popEl('div', 'rslogPopH', 'Recommended car(s)'));
         if (!recommendedCars.length) {
             card.appendChild(popEl('div', 'rslogMechanicIntro',
-                'The stock car catalogue is not available yet. Refresh your garage or verify that the API key includes racing:cars access.'));
+                garageState.carSpecsError
+                    ? `Torn's car specifications could not be loaded: ${garageState.carSpecsError} Check that the API key includes racing:cars access, then refresh the garage.`
+                    : 'No eligible car specifications were returned for this class. Refresh the garage and check the API response before relying on a recommendation.'));
         } else {
             const recommended = popEl('div', 'rslogMechanicRecommended');
             recommendedCars.forEach((name, index) => {
