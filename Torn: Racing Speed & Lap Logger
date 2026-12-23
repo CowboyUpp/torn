@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.17.0-pda
+// @version      2.18.0-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.17.0-pda';
+const SCRIPT_VERSION = '2.18.0-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -2704,6 +2704,8 @@ const SETTING_TRACK_CARS     = 'rslog_track_cars';
 const SETTING_TRACK_CAR_LISTS = 'rslog_track_car_lists';
 const SETTING_KNOWN_CARS     = 'rslog_known_cars';
 const CARSEL_UPGRADE_CACHE   = 'rslog_carsel_upgrades';
+const MECHANIC_CAR_CATALOG_CACHE = 'rslog_mechanic_car_catalog';
+const MECHANIC_CAR_CATALOG_TTL_MS = 24 * 60 * 60 * 1000;
 const CARSEL_UPGRADE_TTL_MS  = 7 * 24 * 60 * 60 * 1000;
 const CARSEL_CARS_TTL_MS     = 5 * 60 * 1000;
 const RACE_TOOLS_TICK_MS     = 800;
@@ -2904,6 +2906,18 @@ async function fetchEnlistedCars(force = false, keyOverride = '') {
     }).finally(() => { if (carSelState.promise === promise) carSelState.promise = null; });
     if (!keyOverride) carSelState.promise = promise;
     return promise;
+}
+
+async function fetchMechanicCarCatalog(force = false) {
+    const cached = readJsonSetting(MECHANIC_CAR_CATALOG_CACHE, null);
+    if (!force && Array.isArray(cached?.cars) && Date.now() - Number(cached.ts || 0) < MECHANIC_CAR_CATALOG_TTL_MS) {
+        return cached.cars;
+    }
+    const json = await tornApiV2Get('racing', 'cars', getCarSelKey());
+    const cars = Array.isArray(json?.cars) ? json.cars : [];
+    if (!cars.length) throw new Error('Torn returned no racing car specifications.');
+    writeJsonSetting(MECHANIC_CAR_CATALOG_CACHE, { ts: Date.now(), cars });
+    return cars;
 }
 
 async function fetchUpgradeCatalog(force = false) {
@@ -3951,7 +3965,7 @@ function buildSettingsPopup(body) {
 }
 
 // ─── API key popup ────────────────────────────────────────────────────────────
-const API_KEY_CREATE_URL = 'https://www.torn.com/preferences.php#tab=api?step=addNewKey&title=RacingSpeedLapLogger&user=enlistedcars,personalstats&racing=carupgrades,records';
+const API_KEY_CREATE_URL = 'https://www.torn.com/preferences.php#tab=api?step=addNewKey&title=RacingSpeedLapLogger&user=enlistedcars,personalstats&racing=cars,carupgrades,records';
 
 function setParticipantRsEnabled(on) {
     GM_setValue(PARTICIPANT_RS_ENABLED_KEY, !!on);
@@ -4025,6 +4039,7 @@ function buildApiKeySection(body) {
         setToolsStatus('Testing the key with Torn…');
         const checks = [
             ['Your cars (user: enlistedcars)', () => tornApiV2Get('user', 'enlistedcars', key)],
+            ['Car specifications (racing: cars)', () => tornApiV2Get('racing', 'cars', key)],
             ['Car upgrades (racing: carupgrades)', () => tornApiV2Get('racing', 'carupgrades', key)],
             ['Racing skill (user: personalstats)', () => requestParticipantRacingSkill(null, key)],
             ['Global track records (racing: records)', () => fetchGlobalRecordFor(TRACKS[0], 'A', key)]
@@ -4544,11 +4559,85 @@ function mechanicUpgradeForPart(partId, catalog) {
     return null;
 }
 
+function mechanicCarItemId(car) {
+    return String(car?.car_item_id ?? car?.item_id ?? car?.id ?? '');
+}
+
+function mechanicCarSpecName(car) {
+    return String(car?.car_item_name ?? car?.name ?? car?.title ?? '').trim();
+}
+
+function mechanicCarStat(car, names) {
+    for (const name of names) {
+        const value = Number(car?.[name] ?? car?.stats?.[name]);
+        if (Number.isFinite(value)) return value;
+    }
+    return 0;
+}
+
+function mechanicTrackWeights(trackName, surface) {
+    const profiles = {
+        'Uptown':      { top_speed: 0.30, acceleration: 0.25, braking: 0.15, handling: 0.15, surface: 0.15 },
+        'Withdrawal':  { top_speed: 0.25, acceleration: 0.20, braking: 0.15, handling: 0.20, surface: 0.20 },
+        'Underdog':    { top_speed: 0.10, acceleration: 0.25, braking: 0.20, handling: 0.30, surface: 0.15 },
+        'Parkland':    { top_speed: 0.10, acceleration: 0.20, braking: 0.20, handling: 0.25, surface: 0.25 },
+        'Docks':       { top_speed: 0.30, acceleration: 0.25, braking: 0.15, handling: 0.15, surface: 0.15 },
+        'Commerce':    { top_speed: 0.10, acceleration: 0.25, braking: 0.20, handling: 0.30, surface: 0.15 },
+        'Two Islands': { top_speed: 0.20, acceleration: 0.20, braking: 0.15, handling: 0.20, surface: 0.25 },
+        'Industrial':  { top_speed: 0.15, acceleration: 0.25, braking: 0.20, handling: 0.25, surface: 0.15 },
+        'Vector':      { top_speed: 0.15, acceleration: 0.25, braking: 0.20, handling: 0.25, surface: 0.15 },
+        'Mudpit':      { top_speed: 0.15, acceleration: 0.20, braking: 0.15, handling: 0.20, surface: 0.30 },
+        'Hammerhead':  { top_speed: 0.10, acceleration: 0.20, braking: 0.20, handling: 0.25, surface: 0.25 },
+        'Sewage':      { top_speed: 0.10, acceleration: 0.25, braking: 0.20, handling: 0.30, surface: 0.15 },
+        'Meltdown':   { top_speed: 0.20, acceleration: 0.25, braking: 0.15, handling: 0.25, surface: 0.15 },
+        'Speedway':    { top_speed: 0.35, acceleration: 0.25, braking: 0.10, handling: 0.10, surface: 0.20 },
+        'Stone Park':  { top_speed: 0.10, acceleration: 0.20, braking: 0.20, handling: 0.25, surface: 0.25 },
+        'Convict':     { top_speed: 0.25, acceleration: 0.25, braking: 0.15, handling: 0.15, surface: 0.20 }
+    };
+    return profiles[trackName] || { top_speed: 0.20, acceleration: 0.20, braking: 0.20, handling: 0.20, surface: 0.20 };
+}
+
+function rankMechanicCars(cars, raceClass, trackName, surface, records) {
+    const weights = mechanicTrackWeights(trackName, surface);
+    const recordRanks = new Map();
+    records.forEach((entry, index) => {
+        const key = String(entry.name || '').toLowerCase();
+        if (key && !recordRanks.has(key)) recordRanks.set(key, index);
+    });
+    const eligible = cars.filter(car => {
+        const id = mechanicCarItemId(car);
+        const cls = CAR_CLASSES[id] || String(car?.class || car?.car_class || '').match(/[A-E]/i)?.[0]?.toUpperCase() || '';
+        return cls === raceClass && mechanicCarSpecName(car);
+    });
+    const max = {
+        top_speed: Math.max(1, ...eligible.map(c => mechanicCarStat(c, ['top_speed', 'topspeed', 'speed']))),
+        acceleration: Math.max(1, ...eligible.map(c => mechanicCarStat(c, ['acceleration', 'accel']))),
+        braking: Math.max(1, ...eligible.map(c => mechanicCarStat(c, ['braking', 'brake']))),
+        handling: Math.max(1, ...eligible.map(c => mechanicCarStat(c, ['handling']))),
+        surface: Math.max(1, ...eligible.map(c => mechanicCarStat(c, surface === 'dirt' ? ['dirt'] : ['tarmac'])))
+    };
+    return eligible.map(car => {
+        const stats = {
+            top_speed: mechanicCarStat(car, ['top_speed', 'topspeed', 'speed']),
+            acceleration: mechanicCarStat(car, ['acceleration', 'accel']),
+            braking: mechanicCarStat(car, ['braking', 'brake']),
+            handling: mechanicCarStat(car, ['handling']),
+            surface: mechanicCarStat(car, surface === 'dirt' ? ['dirt'] : ['tarmac'])
+        };
+        const specScore = Object.keys(weights).reduce((sum, key) =>
+            sum + (stats[key] / max[key]) * weights[key] * 100, 0);
+        const name = mechanicCarSpecName(car);
+        const recordIndex = recordRanks.get(name.toLowerCase());
+        const recordBonus = recordIndex === undefined ? 0 : Math.max(4, 18 - recordIndex * 3);
+        return { name, stats, score: specScore + recordBonus, recordRank: recordIndex === undefined ? null : recordIndex + 1 };
+    }).sort((a, b) => b.score - a.score);
+}
+
 function buildMechanicPopup(body) {
     let selectedTrack = 'Mudpit';
     let selectedClass = 'A';
     let recordState = { token: '', loading: false, error: '', records: [] };
-    let garageState = { loading: false, error: '', cars: [], catalog: new Map(), loadedAt: 0 };
+    let garageState = { loading: false, error: '', cars: [], catalog: new Map(), carSpecs: [], loadedAt: 0 };
     let requestSequence = 0;
     let garageRequestSequence = 0;
 
@@ -4557,9 +4646,11 @@ function buildMechanicPopup(body) {
         garageState = { ...garageState, loading: true, error: '' };
         render();
         try {
-            const [cars, catalog] = await Promise.all([fetchEnlistedCars(force), fetchUpgradeCatalog(force)]);
+            const [cars, catalog, carSpecs] = await Promise.all([
+                fetchEnlistedCars(force), fetchUpgradeCatalog(force), fetchMechanicCarCatalog(force)
+            ]);
             if (sequence !== garageRequestSequence) return;
-            garageState = { loading: false, error: '', cars: Array.isArray(cars) ? cars : [], catalog, loadedAt: Date.now() };
+            garageState = { loading: false, error: '', cars: Array.isArray(cars) ? cars : [], catalog, carSpecs, loadedAt: Date.now() };
         } catch (error) {
             if (sequence !== garageRequestSequence) return;
             garageState = { ...garageState, loading: false, error: error?.message || 'Could not read your garage.' };
@@ -4718,15 +4809,15 @@ function buildMechanicPopup(body) {
         const surface = mechanicTrackSurface(selectedTrack);
         const classData = MECHANIC_CLASS_LEADERS[selectedTrack]?.[selectedClass] || null;
         const general = RECOMMENDATIONS[selectedTrack];
+        const rankedCars = rankMechanicCars(garageState.carSpecs || [], selectedClass, selectedTrack, surface, recordCars);
         let recommendedCars = [];
-        if (classData?.car) {
-            recommendedCars = [classData.car];
-        } else if (selectedClass === 'A' && general) {
+        if (selectedClass === 'A' && general) {
             recommendedCars = [general.car, ...(MECHANIC_ALTERNATE_CARS[selectedTrack] || [])];
-        } else if (recordCars.length) {
-            recommendedCars = recordCars.slice(0, 3).map(entry => entry.name);
-        } else if (classData?.car) {
-            recommendedCars = [classData.car];
+        } else {
+            const verifiedLeader = classData?.car ? [classData.car] : [];
+            const recordNames = recordCars.slice(0, 3).map(entry => entry.name);
+            const specNames = rankedCars.slice(0, 5).map(entry => entry.name);
+            recommendedCars = [...new Set([...verifiedLeader, ...recordNames, ...specNames])].slice(0, 5);
         }
         recommendedCars = [...new Map(recommendedCars.filter(Boolean).map(name => [name.toLowerCase(), name])).values()];
 
@@ -4735,7 +4826,7 @@ function buildMechanicPopup(body) {
         card.appendChild(popEl('div', 'rslogPopH', 'Recommended car(s)'));
         if (!recommendedCars.length) {
             card.appendChild(popEl('div', 'rslogMechanicIntro',
-                `No reliable ${selectedClass}-class recommendation is available for ${selectedTrack} yet. The live record list above is the starting point; Pitstop will not substitute a Class A car.`));
+                'The stock car catalogue is not available yet. Refresh your garage or verify that the API key includes racing:cars access.'));
         } else {
             const recommended = popEl('div', 'rslogMechanicRecommended');
             recommendedCars.forEach((name, index) => {
@@ -4746,9 +4837,21 @@ function buildMechanicPopup(body) {
             });
             card.appendChild(recommended);
             const sourceText = selectedClass === 'A'
-                ? 'Class A choices use the community-tested track builds, supplemented by live record cars.'
-                : classData?.source || 'Candidate cars are taken from the current top-five class records. Their record presence is evidence of performance, not proof of an identical upgrade setup.';
+                ? 'Class A choices use the established track builds, supplemented by live record cars.'
+                : `Ranked from Torn stock specifications for this track and class${recordCars.length ? ', with a bonus for cars appearing in the live record list.' : '. No published records were available, so the ranking uses stock specifications only.'} ${classData?.source ? ` ${classData.source}.` : ''}`;
             card.appendChild(popEl('div', 'rslogMechanicIntro', sourceText));
+            if (selectedClass !== 'A' && rankedCars.length) {
+                const scoreList = popEl('div', 'rslogMechanicRecordList');
+                rankedCars.slice(0, 5).forEach((entry, index) => {
+                    const row = popEl('div', 'rslogMechanicRecordRow');
+                    row.appendChild(popEl('span', 'rslogMechanicRecordRank', `#${index + 1}`));
+                    row.appendChild(popEl('span', 'rslogMechanicRecordCar', entry.name));
+                    row.appendChild(popEl('span', 'rslogMechanicRecordTime',
+                        entry.recordRank ? `Record #${entry.recordRank}` : `Spec ${entry.score.toFixed(1)}`));
+                    scoreList.appendChild(row);
+                });
+                card.appendChild(scoreList);
+            }
         }
 
         const setupGrid = popEl('div', 'rslogMechanicSetup');
