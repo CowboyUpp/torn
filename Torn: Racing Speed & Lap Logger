@@ -3001,7 +3001,7 @@ function captureMechanicUpgradeEffects() {
     const wraps = Array.from(document.querySelectorAll('.pm-items-wrap .d-wrap .pm-items'));
     if (!wraps.length) return 0;
     const message = document.querySelector('#racingAdditionalContainer .info-msg-cont .msg')?.textContent || '';
-    const carMatch = message.match(/\\byour\\s+(.+?)(?:\\.|\\s+You have\\b)/i);
+    const carMatch = message.match(/\byour\s+(.+?)(?:\.|\s+You have\b)/i);
     const carName = carMatch?.[1]?.trim() || '';
     const fittedIds = Array.from(document.querySelectorAll('.pm-items .bought[data-part]'))
         .map(item => String(item.getAttribute('data-part') || '').trim()).filter(Boolean);
