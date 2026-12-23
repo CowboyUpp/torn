@@ -15,8 +15,8 @@
 // @grant        unsafeWindow
 // @connect      api.torn.com
 // @license      MIT
-// @downloadURL https://update.greasyfork.org/scripts/582091/Torn%3A%20Pitstop%20%E2%80%94%20Live%20Speed%2C%20Records%20%20Race%20Tools.user.js
-// @updateURL https://update.greasyfork.org/scripts/582091/Torn%3A%20Pitstop%20%E2%80%94%20Live%20Speed%2C%20Records%20%20Race%20Tools.meta.js
+// @downloadURL https://raw.githubusercontent.com/CowboyUpp/torn/pitstop-fix1-2.15.4/Torn%3A%20Racing%20Speed%20%26%20Lap%20Logger
+// @updateURL https://raw.githubusercontent.com/CowboyUpp/torn/pitstop-fix1-2.15.4/Torn%3A%20Racing%20Speed%20%26%20Lap%20Logger
 // ==/UserScript==
 
 'use strict';
@@ -4480,11 +4480,12 @@ function cleanupRaceState(preserveRaceData = false) {
     });
     $('.rslogOwnedPopover').remove();
     $(document).off('.rslogInfo');
-    currentTrack    = '';
-    currentCar      = '';
-    currentRaceLaps = 0;
+    currentTrack = '';
     if (!preserveRaceData) {
+        currentCar = '';
+        currentRaceLaps = 0;
         clearParticipantRsQueue();
+
         closeParticipantRsModal();
         removeRaceResultLabels();
         currentRaceId = '';
