@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.18.5-pda
+// @version      2.19.0-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.18.5-pda';
+const SCRIPT_VERSION = '2.19.0-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -1036,6 +1036,8 @@ GM_addStyle(`
     .rslogMechanicGarageHead span { font-size: 10px; opacity: .65; }
     .rslogMechanicInstalled { display: flex; flex-wrap: wrap; gap: 5px; }
     .rslogMechanicPartChip { padding: 3px 6px; border-radius: 4px; background: var(--pp-input-bg); font-size: 10px; }
+    .rslogMechanicPartChip strong { display: block; font-size: 10px; font-weight: 600; }
+    .rslogMechanicPartEffects { display: block; margin-top: 2px; font-size: 9px; opacity: .7; line-height: 1.35; }
     .rslogMechanicControls { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(230px, 1.5fr); gap: 8px; align-items: end; }
     .rslogMechanicField { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .rslogMechanicField label { font-size: 10px; opacity: .65; }
@@ -2992,6 +2994,55 @@ async function fetchUpgradeCatalog(force = false) {
     return new Map(upgrades.map(u => [u.id, u]));
 }
 
+const MECHANIC_UPGRADE_EFFECT_CACHE = 'rslog_mechanic_upgrade_effects_v1';
+let mechanicUpgradeEffectSignature = '';
+
+function captureMechanicUpgradeEffects() {
+    const wraps = Array.from(document.querySelectorAll('.pm-items-wrap .d-wrap .pm-items'));
+    if (!wraps.length) return 0;
+    const captured = {};
+    for (const wrap of wraps) {
+        const categoryWrap = wrap.closest('.pm-items-wrap');
+        const category = String(categoryWrap?.getAttribute('category') || '').trim();
+        for (const item of wrap.querySelectorAll('.unlock[data-part]')) {
+            const id = String(item.getAttribute('data-part') || '').trim();
+            if (!id) continue;
+            const name = item.querySelector('.title')?.textContent?.trim() || '';
+            const effects = [];
+            for (const property of item.querySelectorAll('.properties')) {
+                const labelNode = property.querySelector('.name');
+                const rawLabel = labelNode?.textContent?.replace(/^[+−-]?\\s*\\d+(?:\\.\\d+)?%\\s*/, '').trim() || '';
+                const newer = property.querySelector('.progressbar.progress-light-green, .progressbar.progress-red');
+                const older = property.querySelector('.progressbar.progress-light-gray');
+                const newWidth = parseFloat(newer?.style?.width || '');
+                const oldWidth = parseFloat(older?.style?.width || '');
+                if (!rawLabel || !Number.isFinite(newWidth) || !Number.isFinite(oldWidth)) continue;
+                const statNew = newWidth / 100;
+                const statOld = (statNew * oldWidth) / 100;
+                const magnitude = Math.round((statNew - statOld) * 100);
+                if (!Number.isFinite(magnitude) || magnitude === 0) continue;
+                const negative = !!property.querySelector('.bar-tpl-wrap.negative');
+                effects.push({ stat: rawLabel, value: negative ? -Math.abs(magnitude) : Math.abs(magnitude) });
+            }
+            if (!captured[id]) captured[id] = { id, name, category, effects };
+        }
+    }
+    const count = Object.keys(captured).length;
+    if (!count) return 0;
+    const signature = JSON.stringify(captured);
+    if (signature !== mechanicUpgradeEffectSignature) {
+        mechanicUpgradeEffectSignature = signature;
+        writeJsonSetting(MECHANIC_UPGRADE_EFFECT_CACHE, { capturedAt: Date.now(), upgrades: captured });
+    }
+    return count;
+}
+
+function mechanicUpgradeEffects(partId) {
+    const saved = readJsonSetting(MECHANIC_UPGRADE_EFFECT_CACHE, null);
+    const upgrade = saved?.upgrades?.[String(partId)];
+    return Array.isArray(upgrade?.effects) ? upgrade.effects : [];
+}
+
 const STAGE_WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5 };
 
 function stageFromUpgradeText(text) {
@@ -3004,7 +3055,7 @@ function stageFromUpgradeText(text) {
 function deriveSetupFromParts(car, catalog) {
     const result = { gearbox: '', turbo: '', surface: '', parsed: false };
     if (!Array.isArray(car?.parts) || !car.parts.length) return result;
-    const installed = car.parts.map(id => catalog.get(id)).filter(Boolean);
+    const installed = car.parts.map(id => mechanicUpgradeForPart(id, catalog)).filter(Boolean);
     const turbo = installed.find(u => u.subcategory === 'Turbo');
     if (turbo) result.turbo = `t${stageFromUpgradeText(turbo.name)}`;
     const gear = installed.find(u => u.subcategory === 'Gearbox');
@@ -4953,8 +5004,16 @@ function buildMechanicPopup(body) {
                         details.appendChild(summary);
                         const detail = popEl('div', 'rslogMechanicCategoryDetail');
                         if (category.fitted.length) {
-                            category.fitted.forEach(part => detail.appendChild(popEl('div', 'rslogMechanicPartChip',
-                                part.name || `Upgrade #${part.id}`)));
+                            category.fitted.forEach(part => {
+                                const chip = popEl('div', 'rslogMechanicPartChip');
+                                chip.appendChild(popEl('strong', '', part.name || `Upgrade #${part.id}`));
+                                const effects = mechanicUpgradeEffects(part.id);
+                                if (effects.length) {
+                                    chip.appendChild(popEl('span', 'rslogMechanicPartEffects',
+                                        effects.map(effect => `${effect.value > 0 ? '+' : ''}${effect.value}% ${effect.stat}`).join(' · ')));
+                                }
+                                detail.appendChild(chip);
+                            });
                         } else {
                             detail.appendChild(popEl('div', 'rslogMechanicIntro',
                                 'No named fitted upgrades were found in this category. This is not a missing-upgrade warning.'));
@@ -5168,6 +5227,9 @@ let _raceToolsInterval = 0;
 
 function ensureRaceTools() {
     if (!location.href.includes('sid=racing') || !document.body) return;
+    try { captureMechanicUpgradeEffects(); } catch (error) {
+        console.debug('[Pitstop] Upgrade effect capture skipped.', error);
+    }
     applyRaceToolsTheme();
     applyHideNativeDetails();
     ensureHeaderBar();
