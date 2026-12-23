@@ -4807,8 +4807,6 @@ function buildMechanicPopup(body) {
                     'Torn returned your enlisted cars, but no upgrade catalog entries were available. Fitted part IDs cannot yet be translated into names.'));
             }
         }
-        body.appendChild(garageCard);
-
         const surface = mechanicTrackSurface(selectedTrack);
         const classData = MECHANIC_CLASS_LEADERS[selectedTrack]?.[selectedClass] || null;
         const general = RECOMMENDATIONS[selectedTrack];
@@ -4902,6 +4900,7 @@ function buildMechanicPopup(body) {
                 'The live record list identifies the cars setting the pace, but Torn’s records endpoint does not include fitted parts. Exact ratios and turbo stages are shown only where a tested build is available. Avoid spending Racing Points on an unverified combination.'));
         }
         body.appendChild(card);
+        body.appendChild(garageCard);
 
         body.appendChild(popEl('div', 'rslogMechanicNotice',
             'Racing upgrades are permanent once fitted. Replacing a part costs Racing Points again, so confirm the car and track setup before spending. A record-holder car is not automatically the best beginner investment.'));
