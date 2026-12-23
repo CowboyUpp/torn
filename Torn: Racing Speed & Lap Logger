@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.15.6-pda
+// @version      2.15.7-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.15.6-pda';
+const SCRIPT_VERSION = '2.15.7-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -195,7 +195,7 @@ const RESULTS_RENDER_THROTTLE_MS = 1000;
 const SETTING_SPEED_OPEN = 'rslog_speed_panel_open';
 const SETTING_LAP_OPEN = 'rslog_lap_panel_open';
 const SETTING_LOBBY_OPEN = 'rslog_lobby_panel_open';
-const SETTING_LIVE_MODE = 'rslog_live_speed_mode';
+const SETTING_LIVE_SPEED_ENABLED = 'rslog_live_speed_enabled';
 const SETTING_FIREWORKS = 'rslog_fireworks_enabled';
 const RACING_SKILL_LEVEL_KEY = 'rslog_racing_skill_level';
 const RACING_SKILL_GAIN_KEY = 'rslog_last_racing_skill_gain';
@@ -622,9 +622,6 @@ GM_addStyle(`
     #rslogStatus.rslogStatusWaiting::before, #rslogToolbarStatus.rslogStatusWaiting::before { background: #ffd700; }
     #rslogStatus.rslogStatusPaused, #rslogToolbarStatus.rslogStatusPaused { color: #ff9900; border-color: #714a15; }
     #rslogStatus.rslogStatusPaused::before, #rslogToolbarStatus.rslogStatusPaused::before { background: #ff9900; }
-    #rslogLiveModeBtn, #rslogToolbarLiveModeBtn { padding: 2px 6px; border: 1px solid #444; border-radius: 5px; background: #181818; color: #aaa; font: inherit; font-size: 9px; line-height: 14px; white-space: nowrap; cursor: pointer; }
-    #rslogLiveModeBtn:hover, #rslogToolbarLiveModeBtn:hover { color: #fff200; border-color: #777; }
-    #rslogToolbarLiveModeBtn { flex: 0 0 auto; }
     #rslogRaceToolbar { display: flex; align-items: center; gap: 5px; min-height: 25px; margin-bottom: 6px; padding: 3px 7px; box-sizing: border-box; border: 1px solid #333; border-radius: 5px; background: repeating-linear-gradient(90deg,#242424,#242424 2px,#2e2e2e 0,#2e2e2e 4px); color: #ccc; font-family: "Courier New", Courier, monospace; font-size: 10px; }
     #rslogToolbarLiveWrap, #rslogToolbarTopWrap, #rslogToolbarSkillWrap { white-space: nowrap; }
     #rslogToolbarSpeed { color: #fff200; font-weight: bold; display: inline-block; width: 10.4ch; text-align: left; font-variant-numeric: tabular-nums; }
@@ -1103,9 +1100,8 @@ function setLoggerStatus(status) {
         .text(labels[status] || labels.waiting);
 }
 
-function getLiveSpeedMode() {
-    const mode = GM_getValue(SETTING_LIVE_MODE, 'auto');
-    return ['auto', 'show', 'hide'].includes(mode) ? mode : 'auto';
+function isLiveSpeedEnabled() {
+    return getBooleanSetting(SETTING_LIVE_SPEED_ENABLED, true);
 }
 
 function readStoredNumber(key) {
@@ -1508,7 +1504,6 @@ function injectRaceToolbar() {
         host.insertAdjacentHTML('afterbegin', `
             <div id="rslogRaceToolbar">
                 <span id="rslogToolbarStatus" class="rslogStatusWaiting">WAITING</span>
-                <button id="rslogToolbarLiveModeBtn" type="button" aria-label="Change live speed display mode">LIVE: AUTO</button>
                 <span id="rslogToolbarLiveWrap">Current <span id="rslogToolbarSpeed">–.— mph</span></span>
                 <span id="rslogToolbarTopWrap">Session top <span id="rslogToolbarTop">${sessionTopSpeed.toFixed(2)} mph</span></span>
                 <span id="rslogToolbarSkillWrap">Last RS <span id="rslogToolbarSkill">\u2014</span></span>
@@ -1521,7 +1516,6 @@ function injectRaceToolbar() {
             </div>
         `);
         document.getElementById('rslogResultsToggleBtn').addEventListener('click', toggleRaceResults);
-        document.getElementById('rslogToolbarLiveModeBtn').addEventListener('click', cycleLiveSpeedMode);
         document.getElementById('rslogParticipantRsBtn').addEventListener('click', showParticipantRsModal);
         document.getElementById('rslogWarpBtn').addEventListener('click', showWarpModal);
         document.getElementById('rslogRaceLinkBtn').addEventListener('click', copyCurrentRaceLink);
@@ -1639,26 +1633,8 @@ async function copyCurrentRaceLink() {
 }
 
 function applyLiveSpeedVisibility() {
-    const mode = getLiveSpeedMode();
-    const lugburzDetected = !!document.getElementById('speed_mph');
-    const showLive = mode === 'show' || (mode === 'auto' && !lugburzDetected);
-    $('#rslogSpeed').toggle(showLive);
-    $('#rslogToolbarLiveWrap').toggle(showLive);
-    const modeLabel = `LIVE: ${mode.toUpperCase()}`;
-    const modeTitle = mode === 'auto'
-        ? (lugburzDetected ? 'Auto: Lugburz detected, so Pitstop hides its duplicate speed' : 'Auto: show Pitstop live speed when Lugburz is absent')
-        : `Live speed is forced ${mode}`;
-    $('#rslogLiveModeBtn, #rslogToolbarLiveModeBtn')
-        .text(modeLabel)
-        .attr('title', modeTitle)
-        .attr('aria-label', modeTitle);
-}
-
-function cycleLiveSpeedMode() {
-    const modes = ['auto', 'show', 'hide'];
-    const current = getLiveSpeedMode();
-    GM_setValue(SETTING_LIVE_MODE, modes[(modes.indexOf(current) + 1) % modes.length]);
-    applyLiveSpeedVisibility();
+    const showLive = isLiveSpeedEnabled();
+    $('#rslogSpeed, #rslogToolbarLiveWrap').toggle(showLive);
 }
 
 function setPanelOpen(panelSelector, toggleSelector, open, closedLabel, openLabel) {
@@ -3845,6 +3821,10 @@ function buildSettingsPopup(body) {
     buildApiKeySection(body);
 
     body.appendChild(popEl('div', 'rslogPopH', 'Features'));
+    body.appendChild(makeSwitchRow('Show live speed', isLiveSpeedEnabled(), checked => {
+        GM_setValue(SETTING_LIVE_SPEED_ENABLED, checked);
+        applyLiveSpeedVisibility();
+    }, 'Show or hide Pitstop\'s live speed display in the race toolbar and speed panel. Enabled by default.'));
     body.appendChild(makeSwitchRow('Record fireworks', getBooleanSetting(SETTING_FIREWORKS, true), checked => {
         GM_setValue(SETTING_FIREWORKS, checked);
     }, 'Burst of fireworks and a short message when you set a new speed or lap record (desktop only).'));
