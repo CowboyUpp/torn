@@ -5035,7 +5035,16 @@ function buildMechanicPopup(body) {
         recordState = { token, loading: true, error: '', records: [] };
         render();
         try {
-            await refreshAllGlobalRecords(!!force, render);
+            const refreshResult = await refreshAllGlobalRecords(!!force, render);
+            // The six-hour cache scan may already have started during script init.
+            // Wait for that shared scan instead of showing a false 'not available' result.
+            if (refreshResult?.running) {
+                while (globalRecordState.running) {
+                    if (sequence !== requestSequence) return;
+                    await new Promise(resolve => setTimeout(resolve, 500));
+                    render();
+                }
+            }
             if (sequence !== requestSequence) return;
             const updated = loadGlobalRecords()[`${track.id}|${selectedClass}`];
             if (updated && Array.isArray(updated.records)) {
