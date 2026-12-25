@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.20.1-pda
+// @version      2.21.0-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.20.1-pda';
+const SCRIPT_VERSION = '2.21.0-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -2822,64 +2822,14 @@ function writeJsonSetting(key, value) {
 }
 
 const MECHANIC_RECORD_CACHE_KEY = 'rslog_mechanic_track_records';
-const MECHANIC_RECORD_CACHE_TTL_MS = 60 * 60 * 1000;
+const MECHANIC_RECORD_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const mechanicRecordRequests = new Map();
 
 async function fetchMechanicTrackRecords(trackId, raceClass, force = false) {
-    const key = getCarSelKey();
-    if (!key) throw new Error('Add or verify a Public API key in Settings to load live class records.');
-
-    const cacheKey = `${Number(trackId)}:${String(raceClass).toUpperCase()}`;
-    const cache = readJsonSetting(MECHANIC_RECORD_CACHE_KEY, {});
-    const cached = cache?.[cacheKey];
-    if (!force && cached && Array.isArray(cached.records)
-        && Date.now() - Number(cached.fetchedAt || 0) < MECHANIC_RECORD_CACHE_TTL_MS) {
-        return cached.records;
-    }
-    if (mechanicRecordRequests.has(cacheKey)) return mechanicRecordRequests.get(cacheKey);
-
-    const request = new Promise((resolve, reject) => {
-        if (typeof GM_xmlhttpRequest !== 'function') {
-            reject(new Error('This userscript manager does not provide cross-domain API requests.'));
-            return;
-        }
-        const url = `https://api.torn.com/v2/racing/${encodeURIComponent(trackId)}/records?cat=${encodeURIComponent(raceClass)}&comment=RacingSpeedLapLogger`;
-        GM_xmlhttpRequest({
-            method: 'GET',
-            url,
-            headers: { Authorization: `ApiKey ${key}` },
-            timeout: 20000,
-            onload: response => {
-                try {
-                    const json = JSON.parse(response.responseText);
-                    if (json?.error) {
-                        const error = new Error(json.error.error || 'Torn racing-record request failed.');
-                        error.code = Number(json.error.code) || 0;
-                        reject(error);
-                        return;
-                    }
-                    if (!Array.isArray(json?.records)) {
-                        reject(new Error('Torn returned an unexpected racing-record response.'));
-                        return;
-                    }
-                    const records = json.records.map(row => ({
-                        car_name: String(row?.car_name || '').trim(),
-                        lap_time: Number(row?.lap_time)
-                    })).filter(row => row.car_name);
-                    const next = { ...readJsonSetting(MECHANIC_RECORD_CACHE_KEY, {}) };
-                    next[cacheKey] = { fetchedAt: Date.now(), records };
-                    const entries = Object.entries(next).sort((a, b) => Number(b[1]?.fetchedAt || 0) - Number(a[1]?.fetchedAt || 0)).slice(0, 80);
-                    writeJsonSetting(MECHANIC_RECORD_CACHE_KEY, Object.fromEntries(entries));
-                    resolve(records);
-                } catch (error) { reject(error); }
-            },
-            onerror: () => reject(new Error('The Torn racing-record request failed.')),
-            ontimeout: () => reject(new Error('The Torn racing-record request timed out.'))
-        });
-    }).finally(() => mechanicRecordRequests.delete(cacheKey));
-
-    mechanicRecordRequests.set(cacheKey, request);
-    return request;
+    const key = `${Number(trackId)}|${String(raceClass).toUpperCase()}`;
+    const entry = loadGlobalRecords()[key];
+    if (!entry || !Array.isArray(entry.records)) return [];
+    return entry.records;
 }
 
 function trackByName(name) {
@@ -4457,8 +4407,9 @@ function buildGaragePopup(body) {
 
 // ─── Global track records (Torn API: racing/{trackId}/records?cat=A..E) ───────
 const GLOBAL_RECORDS_KEY = 'rslog_global_records';
-const GLOBAL_RECORDS_TTL_MS = 12 * 60 * 60 * 1000;
-const globalRecordState = { data: null, running: false, failedAt: new Map(), lastError: '' };
+const GLOBAL_RECORDS_TTL_MS = 6 * 60 * 60 * 1000;
+const GLOBAL_RECORDS_REFRESH_DELAY_MS = 400;
+const globalRecordState = { data: null, running: false, failedAt: new Map(), lastError: '', completed: 0, total: 0 };
 
 function tornApiV2Raw(pathAndQuery, key) {
     return new Promise((resolve, reject) => {
@@ -4527,20 +4478,27 @@ function recordLapMs(record) {
     return 0;
 }
 
+function normaliseGlobalRecordRows(list) {
+    return list.map(row => ({
+        car_name: String(row?.car_name || row?.car || row?.name || '').trim(),
+        lap_time: Number(row?.lap_time ?? row?.laptime ?? row?.lapTime ?? row?.best_lap ?? row?.bestLap ?? row?.time)
+    })).filter(row => row.car_name && Number.isFinite(row.lap_time) && row.lap_time > 0);
+}
+
 async function fetchGlobalRecordFor(track, cls, key) {
     const json = await tornApiV2Raw(`racing/${track.id}/records?cat=${encodeURIComponent(cls)}&comment=RacingSpeedLapLogger`, key);
     const list = extractRecordList(json);
-    const times = list.map(recordLapMs).filter(v => v > 0);
-    if (!times.length) {
-        throw new Error(list.length
-            ? `Unrecognised record fields: ${Object.keys(list[0] || {}).join(', ')}`
-            : 'No records in the response');
+    const records = normaliseGlobalRecordRows(list);
+    if (list.length && !records.length) {
+        throw new Error(`Unrecognised record fields: ${Object.keys(list[0] || {}).join(', ')}`);
     }
-    const lapMs = Math.min(...times);
+    const lapTimes = records.map(recordLapMs).filter(value => value > 0);
+    const lapMs = lapTimes.length ? Math.min(...lapTimes) : 0;
     const data = loadGlobalRecords();
-    data[`${track.id}|${cls}`] = { ts: Date.now(), lapMs };
+    data[`${track.id}|${cls}`] = { ts: Date.now(), lapMs, records };
     try { writeJsonSetting(GLOBAL_RECORDS_KEY, data); } catch (_) { /* cache is optional */ }
-    return lapMs;
+    globalRecordState.failedAt.delete(`${track.id}|${cls}`);
+    return records;
 }
 
 function globalRecordDiff(trackName, cls, userMs) {
@@ -4566,46 +4524,56 @@ function friendlyGlobalError(error) {
     return message;
 }
 
-async function requestGlobalRecords(entries, onUpdate, body) {
+async function refreshAllGlobalRecords(force = false, onUpdate = () => {}) {
     const key = getCarSelKey();
-    if (!key || globalRecordState.running) return;
-    const popupOpen = () => body.isConnected && body.closest('.rslogPopup')?.classList.contains('rslogPopOpen');
+    if (!key) return { skipped: true, error: 'Add a Public API key with racing records access in Settings.' };
+    if (globalRecordState.running) return { running: true };
     const data = loadGlobalRecords();
-    const pairs = new Map();
-    entries.forEach(([k, d]) => {
-        if (!(d.bestLapMs > 0)) return;
-        const track = trackByName(d.track || k.split('|')[0]);
-        const cls = carClass(d.car);
-        if (!track || !cls) return;
+    const pairs = [];
+    TRACKS.forEach(track => ['A', 'B', 'C', 'D', 'E'].forEach(cls => {
         const id = `${track.id}|${cls}`;
         const cached = data[id];
-        if (cached && Date.now() - cached.ts < GLOBAL_RECORDS_TTL_MS) return;
-        if ((globalRecordState.failedAt.get(id) || 0) > Date.now() - 10 * 60 * 1000) return;
-        pairs.set(id, { track, cls });
-    });
-    if (!pairs.size) return;
+        if (force || !cached || !Array.isArray(cached.records)
+            || Date.now() - Number(cached.ts || 0) >= GLOBAL_RECORDS_TTL_MS) {
+            if ((globalRecordState.failedAt.get(id) || 0) <= Date.now() - 10 * 60 * 1000) pairs.push({ id, track, cls });
+        }
+    }));
+    if (!pairs.length) return { refreshed: 0, total: TRACKS.length * 5, upToDate: true };
     globalRecordState.running = true;
     globalRecordState.lastError = '';
-    setToolsStatus('Loading global lap records…');
+    globalRecordState.completed = 0;
+    globalRecordState.total = pairs.length;
     try {
-        for (const [id, { track, cls }] of pairs) {
-            if (!popupOpen()) break;
-            try { await fetchGlobalRecordFor(track, cls, key); onUpdate(); }
-            catch (error) {
-                globalRecordState.failedAt.set(id, Date.now());
-                globalRecordState.lastError = `${friendlyGlobalError(error)} (${track.name}, class ${cls})`;
+        for (const pair of pairs) {
+            try {
+                await fetchGlobalRecordFor(pair.track, pair.cls, key);
+                globalRecordState.completed++;
+                onUpdate();
+            } catch (error) {
+                globalRecordState.failedAt.set(pair.id, Date.now());
+                globalRecordState.lastError = `${friendlyGlobalError(error)} (${pair.track.name}, class ${pair.cls})`;
             }
-            await new Promise(resolve => setTimeout(resolve, 350));
+            if (globalRecordState.completed + globalRecordState.failedAt.size < globalRecordState.total) {
+                await new Promise(resolve => setTimeout(resolve, GLOBAL_RECORDS_REFRESH_DELAY_MS));
+            }
         }
     } finally {
         globalRecordState.running = false;
-        if (popupOpen()) {
-            if (globalRecordState.lastError) {
-                setToolsStatus('Global lap records could not be loaded.', 'failure');
-                onUpdate();
-            } else setToolsStatus('');
-        }
+        try { writeJsonSetting(GLOBAL_RECORDS_KEY, data); } catch (_) { /* cache is optional */ }
+        onUpdate();
     }
+    return {
+        refreshed: globalRecordState.completed,
+        failed: pairs.length - globalRecordState.completed,
+        total: TRACKS.length * 5,
+        error: globalRecordState.lastError
+    };
+}
+
+async function requestGlobalRecords(entries, onUpdate, body) {
+    // Kept as a compatibility entry point for Statistics; the cache refresh is now
+    // global and no longer depends on the player's personal race history or popup.
+    return refreshAllGlobalRecords(false, onUpdate);
 }
 
 // ─── Statistics popup ─────────────────────────────────────────────────────────
@@ -5015,12 +4983,23 @@ function buildMechanicPopup(body) {
         if (!track) return;
         const token = `${track.id}:${selectedClass}`;
         const sequence = ++requestSequence;
+        const cached = loadGlobalRecords()[`${track.id}|${selectedClass}`];
+        if (!force && cached && Array.isArray(cached.records)) {
+            recordState = { token, loading: false, error: '', records: cached.records };
+            render();
+            return;
+        }
         recordState = { token, loading: true, error: '', records: [] };
         render();
         try {
-            const records = await fetchMechanicTrackRecords(track.id, selectedClass, force);
+            await refreshAllGlobalRecords(!!force, render);
             if (sequence !== requestSequence) return;
-            recordState = { token, loading: false, error: '', records };
+            const updated = loadGlobalRecords()[`${track.id}|${selectedClass}`];
+            if (updated && Array.isArray(updated.records)) {
+                recordState = { token, loading: false, error: '', records: updated.records };
+            } else {
+                recordState = { token, loading: false, error: globalRecordState.lastError || 'Global records are not available yet.', records: [] };
+            }
             render();
         } catch (error) {
             if (sequence !== requestSequence) return;
@@ -5066,6 +5045,15 @@ function buildMechanicPopup(body) {
         const recordCars = uniqueRecordCars(state.records);
         const recordCard = popEl('div', 'rslogMechanicCard');
         recordCard.appendChild(popEl('div', 'rslogPopH', `Live Class ${selectedClass} records`));
+        const recordActions = popEl('div', 'rslogMechanicGarageActions');
+        const globalStatus = globalRecordState.running
+            ? `Refreshing global records… ${globalRecordState.completed}/${globalRecordState.total}`
+            : (globalRecordState.lastError ? `Last refresh issue: ${globalRecordState.lastError}` : 'All 80 track/class combinations are cached for six hours.');
+        recordActions.appendChild(popEl('span', 'rslogMechanicIntro', globalStatus));
+        recordActions.appendChild(makePopButton(globalRecordState.running ? 'Refreshing…' : 'Refresh all global records',
+            () => { if (!globalRecordState.running) { recordState = { token, loading: true, error: '', records: [] }; render(); refreshAllGlobalRecords(true, render).then(() => loadRecords(false)); } },
+            'Fetch all 16 tracks × classes A–E from Torn. This takes roughly 30–40 seconds.'));
+        recordCard.appendChild(recordActions);
         if (state.loading) {
             recordCard.appendChild(popEl('div', 'rslogMechanicIntro', 'Loading the latest five records from Torn…'));
         } else if (state.error) {
@@ -5086,8 +5074,8 @@ function buildMechanicPopup(body) {
         } else {
             recordCard.appendChild(popEl('div', 'rslogMechanicIntro',
                 `Torn returned no published record entries for ${selectedTrack}, Class ${selectedClass}. Your API key passed the records permission check; this is an empty result for this track/class, not evidence of a key-permission failure.`));
-            recordCard.appendChild(makePopButton('Refresh records', () => loadRecords(true),
-                'Bypasses the local one-hour cache and asks Torn for this track and class again.'));
+            recordCard.appendChild(makePopButton('Refresh this class', () => loadRecords(true),
+                'Refreshes the complete global records cache, not just this track/class.'));
         }
         body.appendChild(recordCard);
 
@@ -5566,6 +5554,8 @@ function init() {
     if (_initialized) return;
     _initialized = true;
     migrateSpeedLog();
+    // Keep the complete 16-track × five-class global record cache fresh in the background.
+    refreshAllGlobalRecords(false).catch(error => console.debug('[Pitstop] Global records refresh failed.', error));
     if (document.getElementById('racingdetails') && !document.getElementById('rslogWrapper')) {
         injectWidget();
         startSpeedLoop();
