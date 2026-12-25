@@ -849,8 +849,6 @@ GM_addStyle(`
     .rslogPdaMode #rslogLobbyFooter > * { width: 100%; margin: 0; text-align: center; }
     .rslogPdaMode #rslogLobbyClearBtn { grid-column: 1 / -1; }
 
-    .rslogPdaMode #rslogCsvModal .rslogCsvPanel,
-    .rslogPdaMode
     .rslogPdaMode #rslogCsvModal .rslogCsvPanel {
         top: max(6px, env(safe-area-inset-top)); bottom: max(6px, env(safe-area-inset-bottom));
     }
@@ -858,10 +856,6 @@ GM_addStyle(`
     .rslogPdaMode #rslogCsvModal .rslogCsvActions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 8px; }
     .rslogPdaMode #rslogCsvModal .rslogCsvActions button { margin: 0; padding: 7px 4px; }
     .rslogPdaMode #rslogCsvModal .rslogCsvBody { margin: 8px; padding: 8px; font-size: 12px; }
-    .rslogPdaMode
-    .rslogPdaMode
-    .rslogPdaMode
-    .rslogPdaMode
     .rslogPdaMode .rslogInfoPopover {
         max-width: calc(100vw - 32px); box-sizing: border-box;
         padding: 12px; font-size: 12px; line-height: 1.5;
@@ -955,8 +949,6 @@ GM_addStyle(`
     .rslogGarageBar > div { height: 100%; border-radius: 2px; }
     .rslogPdaMode .rslogGarageCard { width: calc(50% - 4px); flex: 0 0 calc(50% - 4px); }
 
-
-    #rslogRfHelp { color: #58c8ff !important; border-color: #3e6b83 !important; }
 
     #rslogRfHelp { color: #58c8ff !important; border-color: #3e6b83 !important; }
 
@@ -1580,18 +1572,7 @@ function seedOwnParticipantRacingSkill(data) {
 }
 
 
-function closeParticipantRsModal() {
-    const modal = document.getElementById('rslogRsModal');
-    if (!modal) return;
-    modal.classList.remove('rslogRsOpen');
-    const input = document.getElementById('rslogRsApiKeyInput');
-    if (input) {
-        input.type = 'password';
-        input.value = '';
-    }
-}
-
-function showParticipantRsModal() {
+function toggleParticipantRs() {
     if (!getParticipantRsApiKey()) {
         openPopup('settings');
         setToolsStatus('Add your API key to show racing skill badges.', 'failure');
@@ -1619,7 +1600,7 @@ function injectRaceToolbar() {
             </div>
         `);
         document.getElementById('rslogResultsToggleBtn').addEventListener('click', toggleRaceResults);
-        document.getElementById('rslogParticipantRsBtn').addEventListener('click', showParticipantRsModal);
+        document.getElementById('rslogParticipantRsBtn').addEventListener('click', toggleParticipantRs);
         document.getElementById('rslogWarpBtn').addEventListener('click', showWarpModal);
         document.getElementById('rslogRaceLinkBtn').addEventListener('click', copyCurrentRaceLink);
     }
@@ -2821,17 +2802,6 @@ function readJsonSetting(key, fallback) {
 
 function writeJsonSetting(key, value) {
     GM_setValue(key, JSON.stringify(value));
-}
-
-const MECHANIC_RECORD_CACHE_KEY = 'rslog_mechanic_track_records';
-const MECHANIC_RECORD_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const mechanicRecordRequests = new Map();
-
-async function fetchMechanicTrackRecords(trackId, raceClass, force = false) {
-    const key = `${Number(trackId)}|${String(raceClass).toUpperCase()}`;
-    const entry = loadGlobalRecords()[key];
-    if (!entry || !Array.isArray(entry.records)) return [];
-    return entry.records;
 }
 
 function trackByName(name) {
@@ -5542,7 +5512,6 @@ function cleanupRaceState(preserveRaceData = false) {
         currentRaceLaps = 0;
         clearParticipantRsQueue();
 
-        closeParticipantRsModal();
         removeRaceResultLabels();
         currentRaceId = '';
         cachedRaceResults = null;
