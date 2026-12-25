@@ -5428,8 +5428,8 @@ function buildGuidePopup(body) {
         <details class="rslogQa"><summary>What are the RS badges?</summary><p>They show a driver's whole-number racing skill. Toggle them with the RS button on the race toolbar. Values are cached for up to 24 hours.</p></details>
         <details class="rslogQa"><summary>Where are the header icons?</summary><p>The icons are placed in the free-space area of Torn's racing header. Reload the racing page if they do not appear. If Torn changes that header element, Pitstop may fall back to placing them below the page title.</p></details>
         <details class="rslogQa"><summary>Why does a popup start below the icons?</summary><p>Popups are positioned below the racing header so Settings, Garage, Statistics, Mechanic and Guide remain visible and accessible while a popup is open.</p></details>
-        <details class="rslogQa"><summary>Where is my data stored?</summary><p>Your settings, garage selections and personal speed/lap records are stored by your userscript manager on this device. Pitstop sends requests to Torn's API for the features you use; it does not upload your local records to a Pitstop server.</p></details>
-        <p style="margin-top:12px;opacity:0.75;">Questions or suggestions? Message cowboyup [1496324].</p>`;
+        <details class="rslogQa"><summary>Where is my data stored? Can I sync it between devices?</summary><p>Your settings, garage selections and personal speed/lap records are stored by your userscript manager on this device. Each device has its own separate data; Pitstop currently has no cross-device sync. It sends requests to Torn's API for the features you use, but does not upload your local records to a Pitstop server.</p><p>A future opt-in sync service, similar to the one available in Crime Chain Tracker, may be considered for serious racers who want to share their Pitstop data between devices. This is only a possibility at present, not a feature or a promised release.</p></details>
+        <p style="margin-top:12px;opacity:0.75;">Questions, suggestions or interest in future cross-device sync? Message cowboyup [1496324].</p>`;
     body.appendChild(guide);
 }
 
