@@ -5273,7 +5273,7 @@ function buildMechanicPopup(body) {
                 if (ownedCars.length) {
                     ownedCars.forEach((ownedCar, copyIndex) => {
                         const fit = mechanicTrackSetupFit(ownedCar, garageState.catalog, surface, setup);
-                        const copyLabel = ownedCar.car_name ? String(ownedCar.car_name) : 'Car ' + (copyIndex + 1);
+                        const copyLabel = (ownedCar.car_name ? String(ownedCar.car_name) : 'Car ' + (copyIndex + 1)) + ' · #' + String(ownedCar.id);
                         const fitText = fit.score === null
                             ? 'Setup fit: unknown · ' + fit.detail
                             : 'Setup fit: ' + fit.score + '% (' + fit.matched + '/' + fit.checked + ' track-critical checks)';
