@@ -4535,7 +4535,7 @@ async function refreshAllGlobalRecords(force = false, onUpdate = () => {}) {
         const cached = data[id];
         if (force || !cached || !Array.isArray(cached.records)
             || Date.now() - Number(cached.ts || 0) >= GLOBAL_RECORDS_TTL_MS) {
-            if ((globalRecordState.failedAt.get(id) || 0) <= Date.now() - 10 * 60 * 1000) pairs.push({ id, track, cls });
+            if (force || (globalRecordState.failedAt.get(id) || 0) <= Date.now() - 10 * 60 * 1000) pairs.push({ id, track, cls });
         }
     }));
     if (!pairs.length) return { refreshed: 0, total: TRACKS.length * 5, upToDate: true };
@@ -5391,6 +5391,8 @@ let _raceToolsInterval = 0;
 
 function ensureRaceTools() {
     if (!location.href.includes('sid=racing') || !document.body) return;
+    // Re-check the six-hour TTL while the racing page remains open.
+    if (!globalRecordState.running) refreshAllGlobalRecords(false).catch(error => console.debug('[Pitstop] Scheduled global records refresh failed.', error));
     try { captureMechanicUpgradeEffects(); } catch (error) {
         console.debug('[Pitstop] Upgrade effect capture skipped.', error);
     }
