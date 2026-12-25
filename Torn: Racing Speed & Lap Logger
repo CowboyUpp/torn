@@ -3103,8 +3103,9 @@ function mechanicUpgradePageSnapshotForCar(car) {
 }
 
 function mechanicInstalledPartIds(car) {
-    const pageSnapshot = mechanicUpgradePageSnapshotForCar(car);
-    if (pageSnapshot) return { ids: pageSnapshot.fittedIds, source: 'upgrade-page' };
+    // The enlisted-cars endpoint is authoritative for each individual garage entry.
+    // Do not replace its numeric part IDs with an upgrade-page snapshot: that snapshot
+    // is keyed by model name and can otherwise leak one copy's setup onto every copy.
     return {
         ids: Array.isArray(car?.parts) ? car.parts.map(String) : [],
         source: Array.isArray(car?.parts) ? 'garage-api' : 'unknown'
@@ -4896,7 +4897,7 @@ function mechanicTrackWeights(trackName, surface) {
 
 function mechanicTrackSetupFit(car, catalog, surface, setup) {
     const installedState = mechanicInstalledPartIds(car);
-    if (installedState.source === 'unknown' || !installedState.ids.length || !catalog?.size) {
+    if (installedState.source === 'unknown' || !catalog?.size) {
         return { score: null, matched: 0, checked: 0, detail: 'Fitted-part data is not available yet.' };
     }
     const installed = installedState.ids.map(id => mechanicUpgradeForPart(id, catalog)).filter(Boolean);
@@ -5178,23 +5179,32 @@ function buildMechanicPopup(body) {
             return !knownClass || knownClass === selectedClass;
         });
         const specNames = rankedCars.slice(0, 5).map(entry => entry.name);
+        const ownedNames = (garageState.cars || [])
+            .filter(car => mechanicGarageClass(car) === selectedClass)
+            .map(car => String(car.car_item_name || car.car_name || '').trim())
+            .filter(Boolean);
         let recommendedCars = [...new Set([
-            ...curatedLeader, ...validGeneral, ...validAlternates, ...recordNames, ...specNames
-        ])].slice(0, 5);
+            ...curatedLeader, ...validGeneral, ...validAlternates, ...recordNames, ...specNames, ...ownedNames
+        ])];
 
         recommendedCars = [...new Map(recommendedCars.filter(Boolean).map(name => [name.toLowerCase(), name])).values()];
         const rankedByName = new Map(rankedCars.map(entry => [entry.name.toLowerCase(), entry]));
-        const inventoryByName = new Map((garageState.cars || []).map(car => [
-            String(car.car_item_name || car.car_name || '').trim().toLowerCase(), car
-        ]));
+        const inventoryByName = new Map();
+        (garageState.cars || []).forEach(car => {
+            const name = String(car.car_item_name || car.car_name || '').trim().toLowerCase();
+            if (!name) return;
+            if (!inventoryByName.has(name)) inventoryByName.set(name, []);
+            inventoryByName.get(name).push(car);
+        });
         recommendedCars.sort((a, b) => {
             const left = rankedByName.get(a.toLowerCase());
             const right = rankedByName.get(b.toLowerCase());
             if (left && right) return right.score - left.score || (left.recordRank || 99) - (right.recordRank || 99);
             if (left) return -1;
             if (right) return 1;
-            return 0;
+            return a.localeCompare(b);
         });
+        recommendedCars = recommendedCars.slice(0, 8);
 
         const validGeneralSetup = selectedClass === 'A' && general?.car
             && mechanicKnownCarClass(general.car) === 'A';
@@ -5214,23 +5224,31 @@ function buildMechanicPopup(body) {
                 const identity = popEl('div', 'rslogMechanicRecommendedIdentity');
                 identity.appendChild(popEl('strong', '', name));
 
-                const ownedCar = inventoryByName.get(name.toLowerCase());
-                identity.appendChild(popEl('span', '', ownedCar ? 'In inventory' : 'Not in inventory'));
+                const ownedCars = inventoryByName.get(name.toLowerCase()) || [];
+                identity.appendChild(popEl('span', '', ownedCars.length
+                    ? 'In inventory · ' + ownedCars.length + (ownedCars.length === 1 ? ' copy' : ' copies')
+                    : 'Not in inventory'));
                 row.appendChild(identity);
                 const evidence = entry
-                    ? 'Track fit ' + entry.score.toFixed(1) + '%' + (entry.recordRank ? ' · Record #' + entry.recordRank : '')
-                    : 'Track-fit data unavailable';
+                    ? 'Stock track fit ' + entry.score.toFixed(1) + '%' + (entry.recordRank ? ' · Record #' + entry.recordRank : '')
+                    : 'Stock track-fit data unavailable';
                 row.appendChild(popEl('span', 'rslogMechanicRecommendedScore', evidence));
-                if (ownedCar) {
-                    const fit = mechanicTrackSetupFit(ownedCar, garageState.catalog, surface, setup);
-                    row.appendChild(popEl('span', 'rslogMechanicRecommendedScore',
-                        fit.score === null ? 'Current setup fit: unknown · ' + fit.detail
-                            : 'Current setup fit: ' + fit.score + '% (' + fit.matched + '/' + fit.checked + ')'));
+                if (ownedCars.length) {
+                    ownedCars.forEach((ownedCar, copyIndex) => {
+                        const fit = mechanicTrackSetupFit(ownedCar, garageState.catalog, surface, setup);
+                        const copyLabel = ownedCar.car_name ? String(ownedCar.car_name) : 'Copy ' + (copyIndex + 1);
+                        const fitText = fit.score === null
+                            ? 'Setup fit: unknown · ' + fit.detail
+                            : 'Setup fit: ' + fit.score + '% (' + fit.matched + '/' + fit.checked + ' track-critical checks)';
+                        const copyRow = popEl('span', 'rslogMechanicRecommendedScore',
+                            copyLabel + ' — ' + fitText);
+                        row.appendChild(copyRow);
+                    });
                 }
                 recommended.appendChild(row);
             });
             card.appendChild(recommended);
-            const sourceText = `Track fit is a relative stock-stat score: each car's top speed, acceleration, braking, handling and ${surface} rating are normalised against the best eligible car in this class, then weighted for this track. It is not a win probability or predicted lap-time gain. Live record position is shown separately as evidence. ${classData?.source ? `${classData.source}.` : ''}`;
+            const sourceText = `Cars are ordered by relative stock-stat track fit: top speed, acceleration, braking, handling and ${surface} rating are normalised against the best eligible car in this class, then weighted for this track. Owned copies are checked individually against the available track-critical setup data; a copy's fitted parts are read from its own garage API entry, not another car with the same model name. Setup fit is a compatibility check, not a lap-time prediction. The stock track-fit percentage does not yet include upgrade-effect percentages. Live record position is shown separately as evidence. ${classData?.source ? `${classData.source}.` : ''}`;
             card.appendChild(popEl('div', 'rslogMechanicIntro', sourceText));
         }
 
