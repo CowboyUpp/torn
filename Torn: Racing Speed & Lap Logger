@@ -5409,31 +5409,56 @@ function buildGuidePopup(body) {
     guide.innerHTML = `
         <b>The header buttons</b>
         <ul>
-            <li><b>Settings (gear):</b> theme, your API key, car selector and record fireworks.</li>
-            <li><b>Garage (car):</b> pick your cars per track, or browse every car you have seen.</li>
-            <li><b>Statistics (chart):</b> best speed and best lap of every car on every track, plus the gap to the global class record. Tap a track to open it.</li>
-            <li><b>Mechanic (wrench):</b> track-specific car recommendations and upgrade setups, separate from Statistics.</li>
-            <li><b>Guide (book):</b> this page.</li>
+            <li><b>Settings (gear):</b> theme, API key, live speed, car selector, fireworks and diagnostics.</li>
+            <li><b>Garage (car):</b> choose cars for each track or browse your full enlisted-car garage.</li>
+            <li><b>Statistics (chart):</b> your saved best speed and best lap by track and car. Expand a track for its records and the global class-record gap.</li>
+            <li><b>Mechanic (wrench):</b> class-aware car recommendations, live global track records, garage setup checks and shortcuts for adding suitable cars to join-page cards.</li>
+            <li><b>Guide (book):</b> this help and Q&A.</li>
         </ul>
+
+        <b>API key and permissions</b>
+        <p>On desktop, add a Torn Public API key in Settings and use Save and Verify. Create key opens Torn's key generator with the permissions Pitstop needs: <code>user:enlistedcars</code>, <code>user:personalstats</code>, <code>racing:cars</code>, <code>racing:carupgrades</code> and <code>racing:records</code>. Never share your key.</p>
+        <p>Torn PDA supplies its own API key automatically. You do not need to paste a second key into Pitstop.</p>
+
         <b>Your cars on a track</b>
         <ol>
-            <li>Open the Garage and go to Cars per track.</li>
-            <li>Tick the cars you want on that track, then Save.</li>
-            <li>Join a race on that track from the list. Your cars appear as cards at the top. Tap a card to join with that car.</li>
+            <li>Open Garage → Cars per track.</li>
+            <li>Choose the cars you want for that track and Save.</li>
+            <li>Join a race on that track. Your selected cars appear as cards; tap one to join with it.</li>
         </ol>
-        <p>Nothing ticked means the script suggests one car (needs an API key). Tick Off to disable suggestions on that track.</p>
-        <b>Class-restricted races</b>
-        <p>If the race only allows certain classes, only your matching cars are shown.</p>
+        <p>If no cars are selected, Pitstop can suggest a car automatically. Use Off to disable the selector for a particular track. Class-restricted races only show cars of an allowed class. Your saved selections are kept when you add another car.</p>
+        <p>In Mechanic, an owned car with a 100% track setup fit can be added directly to that track's join-page cards. This adds that individual garage car without replacing the cars already selected.</p>
+
+        <b>Mechanic: recommendations and setup fit</b>
+        <p>Choose a track and racing class. Recommendations are class-checked; a car from a higher class is not substituted for a lower-class recommendation. Pitstop considers available car specifications and uses published global records as track/class benchmarks.</p>
+        <p><b>100% setup fit</b> means all four track-critical setup checks match the suggested surface and setup. It is a compatibility check, not a lap-time prediction or a promise that the car will be fastest.</p>
+        <p>Garage upgrade information is read per individual car from Torn's enlisted-cars data. Alternative parts are not treated as missing when another mutually exclusive option is fitted (for example, only one rear spoiler can be installed). If fitted-part information is unavailable, Pitstop says so rather than guessing.</p>
+
+        <b>Global track records</b>
+        <p>Mechanic checks all 16 tracks across classes A–E (80 track/class combinations). Results are cached for six hours and refreshed when stale; use Refresh records to request a fresh scan. A scan may take a little while because requests are spaced out. The records list shows published global class records, not just your own personal laps.</p>
+        <p>The record gap in Statistics compares your saved best lap with the published global record for that track and class. A missing record or unavailable API permission means no gap can be shown; it does not erase your personal lap.</p>
+
+        <b>Live race tools and Statistics</b>
+        <p>Live speed and session top speed are shown in the race toolbar. Toggle the live-speed display in Settings. Your best speed and best lap are saved locally and can be reviewed or deleted in Statistics. The old floating speed box over the map is intentionally hidden.</p>
+        <p>Use the RS button on the race toolbar to show or hide participants' whole-number racing-skill badges. Values are cached for up to 24 hours.</p>
+        <p>Record fireworks can celebrate a new speed or lap record on desktop; enable or disable them in Settings.</p>
+
         <b>Race Filter</b>
-        <p>On the custom race list, use the filter box. Leave Tracks empty to see all. You can save up to three presets.</p>
-        <b>Q & A</b>
-        <details class="rslogQa"><summary>Do I need an API key?</summary><p>Not to show the cars you already ticked. The key is needed for automatic suggestions, the ★ best-build marker, racing-skill badges and the global lap-record gap. Torn PDA supplies its own key.</p></details>
-        <details class="rslogQa"><summary>My key used to work but the lap gap is missing.</summary><p>Older keys often lack access to racing records. Open Settings, use Create key (it requests the right permissions), then Save and Verify. A red note appears in Settings while the saved key has not been confirmed for records access.</p></details>
-        <details class="rslogQa"><summary>What is the number under a best lap?</summary><p>The difference between your best lap and the global record for that track and car class. Example: +1.25s means you are 1.25 seconds off the record. Needs a key with records access; cached for 12 hours.</p></details>
-        <details class="rslogQa"><summary>What are the RS badges?</summary><p>Whole-number racing skill shown next to each driver. Toggle them with the RS button on the race toolbar. Values are cached for 24 hours.</p></details>
-        <details class="rslogQa"><summary>The icons are not in the header.</summary><p>They go into the free space in the raceway header. Reload the racing page. If Torn renamed that element they appear under the page title instead.</p></details>
-        <details class="rslogQa"><summary>Where is my data stored?</summary><p>Only in your userscript manager on this device. Nothing is sent except the Torn API requests the script makes.</p></details>
-        <details class="rslogQa"><summary>Where did the speed box over the map go?</summary><p>It is hidden. Live speed, session top and status are on the race toolbar. Full records are in Statistics.</p></details>
+        <p>On the custom race list, use the filter to narrow races by track and other criteria. Leave Tracks empty to include all tracks. You can save up to three presets.</p>
+
+        <b>Q &amp; A</b>
+        <details class="rslogQa"><summary>Do I need an API key for Pitstop to work?</summary><p>Basic race logging and locally saved records work without your own key. The key unlocks your enlisted cars and fitted upgrades, car specifications, Mechanic data, global records and racing-skill lookups. Torn PDA supplies its own key automatically.</p></details>
+        <details class="rslogQa"><summary>Which API permissions must my key have?</summary><p>Use the Create key link in Settings. Pitstop requests only enlisted cars, personal stats, racing cars, car upgrades and racing records. If a feature reports a permission error, create a key with those permissions and Save and Verify it.</p></details>
+        <details class="rslogQa"><summary>Why does Mechanic say records are refreshing?</summary><p>It scans the 16 tracks and five racing classes in the background. The first scan can take a little while. Mechanic waits for an already-running startup scan instead of showing a premature empty result. Once cached, records remain fresh for six hours unless you force a refresh.</p></details>
+        <details class="rslogQa"><summary>Does the record holder automatically mean the best recommendation?</summary><p>No. A published record is a useful real-world benchmark, but recommendations also consider car class and the available car specifications. Record holders and recommended cars can differ.</p></details>
+        <details class="rslogQa"><summary>Does 100% setup fit mean the car will set the fastest lap?</summary><p>No. It means all four setup compatibility checks match. It does not simulate lap times or guarantee a win.</p></details>
+        <details class="rslogQa"><summary>Will adding a car remove my existing join-page selections?</summary><p>No. The Mechanic Add button appends that individual garage car to the selected track. Existing cars remain selected; adding the same car again is prevented.</p></details>
+        <details class="rslogQa"><summary>Why is an upgrade marked unknown or unavailable?</summary><p>Pitstop relies on the fitted-part IDs Torn returns for each garage car. If that data or the upgrade catalog is unavailable, it will not guess. Mutually exclusive alternatives, such as fixed and adjustable rear spoilers, are treated as alternatives rather than two required upgrades.</p></details>
+        <details class="rslogQa"><summary>What is the number beside a best lap?</summary><p>It is the difference between your saved best lap and the published global record for the same track and car class. For example, +1.25s means your lap is 1.25 seconds slower. It requires racing-records access.</p></details>
+        <details class="rslogQa"><summary>What are the RS badges?</summary><p>They show a driver's whole-number racing skill. Toggle them with the RS button on the race toolbar. Values are cached for up to 24 hours.</p></details>
+        <details class="rslogQa"><summary>Where are the header icons?</summary><p>The icons are placed in the free-space area of Torn's racing header. Reload the racing page if they do not appear. If Torn changes that header element, Pitstop may fall back to placing them below the page title.</p></details>
+        <details class="rslogQa"><summary>Why does a popup start below the icons?</summary><p>Popups are positioned below the racing header so Settings, Garage, Statistics, Mechanic and Guide remain visible and accessible while a popup is open.</p></details>
+        <details class="rslogQa"><summary>Where is my data stored?</summary><p>Your settings, garage selections and personal speed/lap records are stored by your userscript manager on this device. Pitstop sends requests to Torn's API for the features you use; it does not upload your local records to a Pitstop server.</p></details>
         <p style="margin-top:12px;opacity:0.75;">Questions or suggestions? Message cowboyup [1496324].</p>`;
     body.appendChild(guide);
 }
