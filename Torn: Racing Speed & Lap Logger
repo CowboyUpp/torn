@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.21.0-pda
+// @version      2.21.1-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.21.0-pda';
+const SCRIPT_VERSION = '2.21.1-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -4408,8 +4408,8 @@ function buildGaragePopup(body) {
 // ─── Global track records (Torn API: racing/{trackId}/records?cat=A..E) ───────
 const GLOBAL_RECORDS_KEY = 'rslog_global_records';
 const GLOBAL_RECORDS_TTL_MS = 6 * 60 * 60 * 1000;
-const GLOBAL_RECORDS_REFRESH_DELAY_MS = 400;
-const globalRecordState = { data: null, running: false, failedAt: new Map(), lastError: '', completed: 0, total: 0 };
+const GLOBAL_RECORDS_REFRESH_DELAY_MS = 750;
+const globalRecordState = { data: null, running: false, failedAt: new Map(), lastError: '', completed: 0, attempted: 0, total: 0 };
 
 function tornApiV2Raw(pathAndQuery, key) {
     return new Promise((resolve, reject) => {
@@ -4542,18 +4542,30 @@ async function refreshAllGlobalRecords(force = false, onUpdate = () => {}) {
     globalRecordState.running = true;
     globalRecordState.lastError = '';
     globalRecordState.completed = 0;
+    globalRecordState.attempted = 0;
     globalRecordState.total = pairs.length;
+    onUpdate();
     try {
-        for (const pair of pairs) {
+        for (let index = 0; index < pairs.length; index++) {
+            const pair = pairs[index];
             try {
                 await fetchGlobalRecordFor(pair.track, pair.cls, key);
                 globalRecordState.completed++;
-                onUpdate();
             } catch (error) {
                 globalRecordState.failedAt.set(pair.id, Date.now());
                 globalRecordState.lastError = `${friendlyGlobalError(error)} (${pair.track.name}, class ${pair.cls})`;
+                // Torn's rate-limit response means the minute bucket is exhausted.
+                // Stop here rather than continuing to send requests into that bucket.
+                if (Number(error?.code) === 5) {
+                    globalRecordState.lastError = `Rate limited by Torn; refresh paused. Try again in about a minute. (${pair.track.name}, class ${pair.cls})`;
+                    globalRecordState.attempted++;
+                    onUpdate();
+                    break;
+                }
             }
-            if (globalRecordState.completed + globalRecordState.failedAt.size < globalRecordState.total) {
+            globalRecordState.attempted++;
+            onUpdate();
+            if (index < pairs.length - 1) {
                 await new Promise(resolve => setTimeout(resolve, GLOBAL_RECORDS_REFRESH_DELAY_MS));
             }
         }
@@ -4564,7 +4576,9 @@ async function refreshAllGlobalRecords(force = false, onUpdate = () => {}) {
     }
     return {
         refreshed: globalRecordState.completed,
-        failed: pairs.length - globalRecordState.completed,
+        attempted: globalRecordState.attempted,
+        failed: globalRecordState.attempted - globalRecordState.completed,
+        remaining: Math.max(0, pairs.length - globalRecordState.attempted),
         total: TRACKS.length * 5,
         error: globalRecordState.lastError
     };
@@ -5047,9 +5061,19 @@ function buildMechanicPopup(body) {
         recordCard.appendChild(popEl('div', 'rslogPopH', `Live Class ${selectedClass} records`));
         const recordActions = popEl('div', 'rslogMechanicGarageActions');
         const globalStatus = globalRecordState.running
-            ? `Refreshing global records… ${globalRecordState.completed}/${globalRecordState.total}`
-            : (globalRecordState.lastError ? `Last refresh issue: ${globalRecordState.lastError}` : 'All 80 track/class combinations are cached for six hours.');
+            ? `Refreshing global records… ${globalRecordState.attempted}/${globalRecordState.total} checked · ${globalRecordState.completed} successful`
+            : (globalRecordState.lastError
+                ? `Last refresh issue: ${globalRecordState.lastError} · ${globalRecordState.attempted}/${globalRecordState.total} checked`
+                : 'All 80 track/class combinations are cached for six hours.');
         recordActions.appendChild(popEl('span', 'rslogMechanicIntro', globalStatus));
+        if (globalRecordState.running && globalRecordState.total > 0) {
+            const progress = popEl('div', 'rslogMechanicProgress');
+            progress.style.cssText = 'height:7px;background:rgba(127,127,127,.22);border-radius:8px;overflow:hidden;width:100%;margin:6px 0 10px;';
+            const fill = popEl('div', '');
+            fill.style.cssText = `height:100%;width:${Math.min(100, globalRecordState.attempted / globalRecordState.total * 100)}%;background:var(--rslog-accent,#39a9e8);transition:width .2s ease;`;
+            progress.appendChild(fill);
+            recordCard.appendChild(progress);
+        }
         recordActions.appendChild(makePopButton(globalRecordState.running ? 'Refreshing…' : 'Refresh all global records',
             () => { if (!globalRecordState.running) { recordState = { token, loading: true, error: '', records: [] }; render(); refreshAllGlobalRecords(true, render).then(() => loadRecords(false)); } },
             'Fetch all 16 tracks × classes A–E from Torn. This takes roughly 30–40 seconds.'));
