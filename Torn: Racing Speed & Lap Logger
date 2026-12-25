@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.19.2-pda
+// @version      2.20.0-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.19.2-pda';
+const SCRIPT_VERSION = '2.20.0-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -3043,6 +3043,51 @@ function captureMechanicUpgradeEffects() {
     return count;
 }
 
+
+function buildPitstopDebugReport() {
+    const saved = readJsonSetting(MECHANIC_UPGRADE_EFFECT_CACHE, null);
+    const cachedCars = Array.isArray(carSelState.cars) ? carSelState.cars : [];
+    const cachedCatalog = readJsonSetting(CARSEL_UPGRADE_CACHE, null);
+    const specCache = readJsonSetting(MECHANIC_CAR_CATALOG_CACHE, null);
+    const safeCar = car => ({
+        id: mechanicCarItemId(car),
+        name: mechanicCarSpecName(car),
+        class: mechanicGarageClass(car),
+        pointsSpent: Number.isFinite(Number(car?.points_spent)) ? Number(car.points_spent) : null,
+        parts: Array.isArray(car?.parts) ? car.parts.map(String) : null
+    });
+    const report = {
+        report: 'Pitstop diagnostics',
+        version: SCRIPT_VERSION,
+        generatedAt: new Date().toISOString(),
+        page: { url: location.href, userAgent: navigator.userAgent },
+        apiKeyPresent: !!getCarSelKey(),
+        garage: { cachedCarCount: cachedCars.length, cars: cachedCars.map(safeCar) },
+        upgradeCatalog: {
+            cachedCount: Array.isArray(cachedCatalog?.upgrades) ? cachedCatalog.upgrades.length : 0,
+            timestamp: cachedCatalog?.ts || null
+        },
+        carSpecs: {
+            cachedCount: Array.isArray(specCache?.cars) ? specCache.cars.length : 0,
+            timestamp: specCache?.ts || null
+        },
+        upgradePage: saved ? {
+            carName: saved.carName || '',
+            fittedIds: Array.isArray(saved.fittedIds) ? saved.fittedIds : [],
+            capturedUpgradeCount: Object.keys(saved.upgrades || {}).length,
+            namedUpgradeCount: Object.values(saved.upgrades || {}).filter(item => item?.name).length,
+            effectsCount: Object.values(saved.upgrades || {}).reduce((n, item) => n + (Array.isArray(item?.effects) ? item.effects.length : 0), 0),
+            capturedAt: saved.capturedAt || null
+        } : null,
+        currentUpgradePage: {
+            fittedElements: document.querySelectorAll('.pm-items .bought[data-part]').length,
+            dataPartElements: document.querySelectorAll('.pm-items-wrap .d-wrap .pm-items [data-part]').length,
+            visibleUpgradeContainers: document.querySelectorAll('.pm-items-wrap .d-wrap .pm-items').length
+        }
+    };
+    return JSON.stringify(report, null, 2);
+}
+
 function mechanicUpgradeEffects(partId) {
     const saved = readJsonSetting(MECHANIC_UPGRADE_EFFECT_CACHE, null);
     const upgrade = saved?.upgrades?.[String(partId)];
@@ -4095,7 +4140,24 @@ function buildSettingsPopup(body) {
         GM_setValue(SETTING_HIDE_NATIVE_DETAILS, checked);
         applyHideNativeDetails();
     }, "Name, position, lap and completion. Only hidden visually; the logger still reads it."));
-    body.appendChild(popEl('div', 'rslogPopHint', `Racing Speed & Lap Logger v${SCRIPT_VERSION}. All settings are stored only on this device.`));
+
+    const debugActions = popEl('div', 'rslogPopActions');
+    debugActions.appendChild(makePopButton('Copy debug report', () => {
+        const report = buildPitstopDebugReport();
+        try {
+            GM_setClipboard(report);
+            setToolsStatus('Pitstop debug report copied. It contains no API key.');
+        } catch (error) {
+            if (navigator.clipboard?.writeText) navigator.clipboard.writeText(report)
+                .then(() => setToolsStatus('Pitstop debug report copied. It contains no API key.'))
+                .catch(() => setToolsStatus('Could not copy the report. Check clipboard permissions.', 'failure'));
+            else setToolsStatus('Clipboard access is unavailable in this browser.', 'failure');
+        }
+    }, 'Copies diagnostic data for troubleshooting. API keys and tokens are excluded.'));
+    body.appendChild(popEl('div', 'rslogPopH', 'Diagnostics'));
+    body.appendChild(debugActions);
+    body.appendChild(popEl('div', 'rslogPopHint', 'The report includes garage/upgrade mapping and recommendation diagnostics. It does not include your API key.'));
+    body.appendChild(popEl('div', 'rslogPopHint', 'Racing Speed & Lap Logger v' + SCRIPT_VERSION + '. All settings are stored only on this device.'));
 }
 
 // ─── API key popup ────────────────────────────────────────────────────────────
@@ -4831,6 +4893,40 @@ function mechanicTrackWeights(trackName, surface) {
     return profiles[trackName] || { top_speed: 0.20, acceleration: 0.20, braking: 0.20, handling: 0.20, surface: 0.20 };
 }
 
+
+function mechanicTrackSetupFit(car, catalog, surface, setup) {
+    const installedState = mechanicInstalledPartIds(car);
+    if (installedState.source === 'unknown' || !installedState.ids.length || !catalog?.size) {
+        return { score: null, matched: 0, checked: 0, detail: 'Fitted-part data is not available yet.' };
+    }
+    const installed = installedState.ids.map(id => mechanicUpgradeForPart(id, catalog)).filter(Boolean);
+    const all = Array.from(catalog.values());
+    const findInstalled = predicate => installed.find(predicate);
+    const hasCatalog = predicate => all.some(predicate);
+    const checks = [];
+    const tyre = findInstalled(u => mechanicUpgradeCategory(u)?.key === 'wheels' && /tyre|tire/i.test(u.name || ''));
+    const tyreKnown = hasCatalog(u => mechanicUpgradeCategory(u)?.key === 'wheels' && /tyre|tire/i.test(u.name || ''));
+    if (tyreKnown) checks.push(!!tyre && (surface === 'dirt' ? /rally/i.test(tyre.name) : /track/i.test(tyre.name)));
+    const suspension = findInstalled(u => mechanicUpgradeCategory(u)?.key === 'suspension');
+    const suspensionKnown = hasCatalog(u => mechanicUpgradeCategory(u)?.key === 'suspension');
+    if (suspensionKnown) checks.push(!!suspension && (surface === 'dirt'
+        ? /rally|group\\s*n/i.test(suspension.name)
+        : /adjustable|coil.?over/i.test(suspension.name)));
+    if (setup?.gearbox) {
+        const gearbox = findInstalled(u => mechanicUpgradeCategory(u)?.key === 'transmission' && /gearbox/i.test(u.name || ''));
+        const gearboxKnown = hasCatalog(u => mechanicUpgradeCategory(u)?.key === 'transmission' && /gearbox/i.test(u.name || ''));
+        if (gearboxKnown) checks.push(!!gearbox && gearbox.name.toLowerCase().includes(setup.gearbox));
+    }
+    if (setup?.turbo) {
+        const turbo = findInstalled(u => mechanicUpgradeCategory(u)?.key === 'engine' && /turbo/i.test(u.name || ''));
+        const turboKnown = hasCatalog(u => mechanicUpgradeCategory(u)?.key === 'engine' && /turbo/i.test(u.name || ''));
+        if (turboKnown) checks.push(!!turbo && ('t' + stageFromUpgradeText(turbo.name)) === setup.turbo);
+    }
+    if (!checks.length) return { score: null, matched: 0, checked: 0, detail: 'The available catalogue cannot verify the track-critical parts.' };
+    const matched = checks.filter(Boolean).length;
+    return { score: Math.round(matched / checks.length * 100), matched, checked: checks.length };
+}
+
 function rankMechanicCars(cars, raceClass, trackName, surface, records) {
     const weights = mechanicTrackWeights(trackName, surface);
     const recordRanks = new Map();
@@ -5085,7 +5181,20 @@ function buildMechanicPopup(body) {
         let recommendedCars = [...new Set([
             ...curatedLeader, ...validGeneral, ...validAlternates, ...recordNames, ...specNames
         ])].slice(0, 5);
+
         recommendedCars = [...new Map(recommendedCars.filter(Boolean).map(name => [name.toLowerCase(), name])).values()];
+        const rankedByName = new Map(rankedCars.map(entry => [entry.name.toLowerCase(), entry]));
+        const inventoryByName = new Map((garageState.cars || []).map(car => [
+            String(car.car_item_name || car.car_name || '').trim().toLowerCase(), car
+        ]));
+        recommendedCars.sort((a, b) => {
+            const left = rankedByName.get(a.toLowerCase());
+            const right = rankedByName.get(b.toLowerCase());
+            if (left && right) return right.score - left.score || (left.recordRank || 99) - (right.recordRank || 99);
+            if (left) return -1;
+            if (right) return 1;
+            return 0;
+        });
 
         const validGeneralSetup = selectedClass === 'A' && general?.car
             && mechanicKnownCarClass(general.car) === 'A';
@@ -5099,18 +5208,25 @@ function buildMechanicPopup(body) {
                     : 'No eligible car specifications were returned for this class. Refresh the garage and check the API response before relying on a recommendation.'));
         } else {
             const recommended = popEl('div', 'rslogMechanicRecommended');
-            const rankedByName = new Map(rankedCars.map(entry => [entry.name.toLowerCase(), entry]));
             recommendedCars.forEach((name, index) => {
                 const row = popEl('div', 'rslogMechanicRecommendedCar');
                 const entry = rankedByName.get(name.toLowerCase());
                 const identity = popEl('div', 'rslogMechanicRecommendedIdentity');
                 identity.appendChild(popEl('strong', '', name));
-                identity.appendChild(popEl('span', '', index === 0 ? 'Primary pick' : 'Alternative'));
+
+                const ownedCar = inventoryByName.get(name.toLowerCase());
+                identity.appendChild(popEl('span', '', ownedCar ? 'In inventory' : 'Not in inventory'));
                 row.appendChild(identity);
                 const evidence = entry
-                    ? `Track fit ${entry.score.toFixed(1)}%${entry.recordRank ? ` · Record #${entry.recordRank}` : ''}`
-                    : 'Curated build';
+                    ? 'Track fit ' + entry.score.toFixed(1) + '%' + (entry.recordRank ? ' · Record #' + entry.recordRank : '')
+                    : 'Track-fit data unavailable';
                 row.appendChild(popEl('span', 'rslogMechanicRecommendedScore', evidence));
+                if (ownedCar) {
+                    const fit = mechanicTrackSetupFit(ownedCar, garageState.catalog, surface, setup);
+                    row.appendChild(popEl('span', 'rslogMechanicRecommendedScore',
+                        fit.score === null ? 'Current setup fit: unknown · ' + fit.detail
+                            : 'Current setup fit: ' + fit.score + '% (' + fit.matched + '/' + fit.checked + ')'));
+                }
                 recommended.appendChild(row);
             });
             card.appendChild(recommended);
