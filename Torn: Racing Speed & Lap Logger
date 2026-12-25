@@ -5263,7 +5263,7 @@ function buildMechanicPopup(body) {
 
                 const ownedCars = inventoryByName.get(name.toLowerCase()) || [];
                 identity.appendChild(popEl('span', '', ownedCars.length
-                    ? 'In inventory · ' + ownedCars.length + (ownedCars.length === 1 ? ' copy' : ' copies')
+                    ? 'In inventory · ' + ownedCars.length + (ownedCars.length === 1 ? ' car' : ' cars')
                     : 'Not in inventory'));
                 row.appendChild(identity);
                 const evidence = entry
@@ -5273,7 +5273,7 @@ function buildMechanicPopup(body) {
                 if (ownedCars.length) {
                     ownedCars.forEach((ownedCar, copyIndex) => {
                         const fit = mechanicTrackSetupFit(ownedCar, garageState.catalog, surface, setup);
-                        const copyLabel = ownedCar.car_name ? String(ownedCar.car_name) : 'Copy ' + (copyIndex + 1);
+                        const copyLabel = ownedCar.car_name ? String(ownedCar.car_name) : 'Car ' + (copyIndex + 1);
                         const fitText = fit.score === null
                             ? 'Setup fit: unknown · ' + fit.detail
                             : 'Setup fit: ' + fit.score + '% (' + fit.matched + '/' + fit.checked + ' track-critical checks)';
@@ -5301,7 +5301,7 @@ function buildMechanicPopup(body) {
                 recommended.appendChild(row);
             });
             card.appendChild(recommended);
-            const sourceText = `Cars are ordered by relative stock-stat track fit: top speed, acceleration, braking, handling and ${surface} rating are normalised against the best eligible car in this class, then weighted for this track. Owned copies are checked individually against the available track-critical setup data; a copy's fitted parts are read from its own garage API entry, not another car with the same model name. Setup fit is a compatibility check, not a lap-time prediction. The stock track-fit percentage does not yet include upgrade-effect percentages. Live record position is shown separately as evidence. ${classData?.source ? `${classData.source}.` : ''}`;
+            const sourceText = `Cars are ordered by relative stock-stat track fit: top speed, acceleration, braking, handling and ${surface} rating are normalised against the best eligible car in this class, then weighted for this track. Owned cars are checked individually against the available track-critical setup data; each car's fitted parts are read from its own garage API entry, not another car with the same model name. Setup fit is a compatibility check, not a lap-time prediction. The stock track-fit percentage does not yet include upgrade-effect percentages. Live record position is shown separately as evidence. ${classData?.source ? `${classData.source}.` : ''}`;
             card.appendChild(popEl('div', 'rslogMechanicIntro', sourceText));
         }
 
