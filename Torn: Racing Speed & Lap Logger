@@ -3077,8 +3077,11 @@ function activeMechanicGarageCars(cars) {
         }
         const sameModel = String(existing.car_item_id ?? '') === String(car.car_item_id ?? '')
             && String(existing.car_item_name ?? '').trim().toLowerCase() === String(car.car_item_name ?? '').trim().toLowerCase();
-        if (!sameModel) {
-            // An ID mapped to two different models is unsafe to display or attach upgrades to.
+        const sameCustomName = String(existing.car_name ?? '').trim() === String(car.car_name ?? '').trim();
+        const sameParts = JSON.stringify(Array.isArray(existing.parts) ? existing.parts.map(String) : null)
+            === JSON.stringify(Array.isArray(car.parts) ? car.parts.map(String) : null);
+        if (!sameModel || !sameCustomName || !sameParts) {
+            // An ID mapped to conflicting model, name, or fitted parts is unsafe to display.
             byId.delete(id);
             conflictingIds.add(id);
         }
