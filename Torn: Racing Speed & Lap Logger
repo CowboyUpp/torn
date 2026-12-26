@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.22.10-pda
+// @version      2.22.11-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.22.10-pda';
+const SCRIPT_VERSION = '2.22.11-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -213,6 +213,7 @@ let speedInterval   = 0;
 let sessionTopSpeed = 0;
 let currentTrack    = '';
 let currentCar      = '';
+let currentOwnedCarId = '';
 let currentRaceLaps = 0;
 let currentRaceId   = '';
 let lastSpeedFireworkRaceId = '';
@@ -394,6 +395,50 @@ function carKey(carImg) {
     return m ? m[1] : 'unknown';
 }
 
+function speedLogKey(trackName, carImg, ownedCarId = '') {
+    const modelId = carKey(carImg);
+    const ownedId = String(ownedCarId || '').match(/^\d+$/)?.[0] || '';
+    return `${trackName}|${modelId}${ownedId ? `#${ownedId}` : ''}`;
+}
+
+const PENDING_OWNED_CAR_KEY = 'rslog_pending_owned_car_v1';
+const PENDING_OWNED_CAR_MAX_AGE = 15 * 60 * 1000;
+
+function captureOwnedCarJoin(event) {
+    const target = event.target;
+    const anchor = target?.closest?.('a.btn-action-joinRace[carid-value], a.btn-action-joinRace[href], a.rslogGarageCard[href]');
+    if (!anchor) return;
+    let carId = String(anchor.getAttribute('carid-value') || '').trim();
+    if (!/^\d+$/.test(carId)) {
+        try { carId = new URL(anchor.href, location.origin).searchParams.get('carID') || ''; } catch (_) { carId = ''; }
+    }
+    if (!/^\d+$/.test(carId)) return;
+    const image = anchor.querySelector('img[src*="/items/"]')
+        || anchor.closest('li')?.querySelector('img[src*="/items/"]');
+    let modelId = String(image?.src || '').match(/items\/(\d+)\//)?.[1] || '';
+    if (!modelId && Array.isArray(carSelState.cars)) {
+        const owned = carSelState.cars.find(car => String(car?.id || '') === carId);
+        modelId = String(mechanicCarItemId(owned) || '');
+    }
+    if (!/^\d+$/.test(modelId)) return;
+    try { GM_setValue(PENDING_OWNED_CAR_KEY, { carId, modelId, capturedAt: Date.now() }); } catch (_) { /* identity remains unknown rather than guessed */ }
+}
+
+document.addEventListener('click', captureOwnedCarJoin, true);
+
+function consumePendingOwnedCar(modelId) {
+    try {
+        const pending = GM_getValue(PENDING_OWNED_CAR_KEY, null);
+        if (!pending || Date.now() - Number(pending.capturedAt || 0) > PENDING_OWNED_CAR_MAX_AGE) {
+            GM_setValue(PENDING_OWNED_CAR_KEY, null);
+            return '';
+        }
+        if (String(pending.modelId || '') !== String(modelId || '') || !/^\d+$/.test(String(pending.carId || ''))) return '';
+        GM_setValue(PENDING_OWNED_CAR_KEY, null);
+        return String(pending.carId);
+    } catch (_) { return ''; }
+}
+
 // Torn car names
 const CAR_NAMES = {
     '77': 'Tabata RM2', '78': 'Edomondo NSX', '79': 'Echo Quadrato', '80': 'Bavaria M5', '81': 'Bavaria Z8',
@@ -538,9 +583,9 @@ function dateCellHtml(iso, todayCssClass) {
 function updateTopSpeed(trackName, speed, carImg) {
     if (!trackName || carKey(carImg) === 'unknown' || !Number.isFinite(speed) || speed <= 10) return false;
     const log = getSpeedLog();
-    const key = trackName + '|' + carKey(carImg);
+    const key = speedLogKey(trackName, carImg, currentOwnedCarId);
     if (!log[key] || speed > (log[key].topSpeed || 0)) {
-        if (!log[key]) log[key] = { track: trackName, car: carImg || '', topSpeed: 0, bestLapMs: 0 };
+        if (!log[key]) log[key] = { track: trackName, car: carImg || '', ownedCarId: currentOwnedCarId || '', topSpeed: 0, bestLapMs: 0 };
         log[key].topSpeed  = speed;
         // Separate timestamp for speed record
         log[key].speedDate = nowIso();
@@ -555,8 +600,8 @@ function updateTopSpeed(trackName, speed, carImg) {
 function updateBestLap(trackName, carImg, bestLapMs) {
     if (!trackName || carKey(carImg) === 'unknown' || !Number.isFinite(bestLapMs) || bestLapMs <= 0) return false;
     const log = getSpeedLog();
-    const key = trackName + '|' + carKey(carImg);
-    if (!log[key]) log[key] = { track: trackName, car: carImg || '', topSpeed: 0, bestLapMs: 0 };
+    const key = speedLogKey(trackName, carImg, currentOwnedCarId);
+    if (!log[key]) log[key] = { track: trackName, car: carImg || '', ownedCarId: currentOwnedCarId || '', topSpeed: 0, bestLapMs: 0 };
     if (!log[key].bestLapMs || bestLapMs < log[key].bestLapMs) {
         log[key].bestLapMs = bestLapMs;
         // Separate timestamp for lap record
@@ -613,7 +658,7 @@ function migrateSpeedLog() {
             changed = true;
         }
 
-        const newKey = cleanTrack + '|' + carKey(data.car);
+        const newKey = speedLogKey(cleanTrack, data.car, data.ownedCarId);
         if (newKey !== key) changed = true;
 
         if (!migrated[newKey]) {
@@ -1770,7 +1815,7 @@ function setPanelOpen(panelSelector, toggleSelector, open, closedLabel, openLabe
 
 function currentSpeedRecord(trackName, carImg) {
     if (!trackName || carKey(carImg) === 'unknown') return 0;
-    const entry = getSpeedLog()[trackName + '|' + carKey(carImg)];
+    const entry = getSpeedLog()[speedLogKey(trackName, carImg, currentOwnedCarId)];
     return entry && Number.isFinite(entry.topSpeed) ? entry.topSpeed : 0;
 }
 
@@ -2438,6 +2483,7 @@ function cacheRaceResultsFromResponse(data) {
             // Bind the selected car to this race once. The garage selection can
             // change after the race, so later DOM reads must not rewrite history.
             currentCar = parseCarImg();
+            currentOwnedCarId = consumePendingOwnedCar(carKey(currentCar));
             sessionTopSpeed = loadRaceTopSpeed(nextRaceId);
             $('#rslogSessionTopVal').text(sessionTopSpeed.toFixed(2));
             $('#rslogToolbarTop').text(sessionTopSpeed.toFixed(2) + ' mph');
@@ -3351,9 +3397,11 @@ function carItemKeyByName(name) {
     return null;
 }
 
-function loggedRecordFor(trackName, carItemName) {
+function loggedRecordFor(trackName, carItemName, ownedCarId = '') {
     const key = carItemKeyByName(carItemName);
-    return key ? (getSpeedLog()[`${trackName}|${key}`] || null) : null;
+    if (!key) return null;
+    const log = getSpeedLog();
+    return (ownedCarId && log[`${trackName}|${key}#${ownedCarId}`]) || log[`${trackName}|${key}`] || null;
 }
 
 function carLabel(car) {
@@ -3769,7 +3817,7 @@ function makeGarageCard(car, track, starred, readOnly) {
     if (car.tarmacPts != null) addLabel('Tarmac', String(car.tarmacPts), surface === 'tarmac');
     if (car.safetyPts != null) addLabel('Safety', String(car.safetyPts));
     if (car.winPct != null) addLabel('W%', `${car.winPct}%`);
-    const record = track ? loggedRecordFor(track.name, car.tornModel) : null;
+    const record = track ? loggedRecordFor(track.name, car.tornModel, car.carId) : null;
     if (record?.topSpeed > 0) addLabel('PB spd', `${record.topSpeed.toFixed(2)}`, true);
     if (record?.bestLapMs > 0) addLabel('PB lap', formatLapTime(record.bestLapMs), true);
     card.appendChild(stats);
@@ -3870,7 +3918,7 @@ async function buildCarSelector(wrap, track) {
         let detail = pick.setup.parsed ? setupText : '';
         if (pick.rec && pick.score !== 3) detail += `${detail ? ' — ' : ''}ideal: ${pick.rec.car} · ${pick.rec.gearbox} · ${pick.rec.turbo} · ${pick.rec.surface}`;
 
-        const record = loggedRecordFor(track.name, car.car_item_name);
+        const record = loggedRecordFor(track.name, car.car_item_name, car.id);
         const bits = [];
         if (record?.topSpeed > 0) bits.push(`PB ${record.topSpeed.toFixed(2)} mph`);
         if (record?.bestLapMs > 0) bits.push(`best lap ${formatLapTime(record.bestLapMs)}`);
@@ -5063,13 +5111,16 @@ function buildStatsPopup(body) {
                 const nameEl = popEl('div', 'rslogCarName', carName(d.car) || 'Unknown car');
                 const cls = carClass(d.car);
                 if (cls) nameEl.appendChild(popEl('span', 'rslogValDate', `Class ${cls}`));
+                if (d.ownedCarId) nameEl.appendChild(popEl('span', 'rslogValDate', `Owned car #${d.ownedCarId}`));
                 carCell.appendChild(nameEl);
                 const modelId = carKey(d.car);
                 const modelName = String(carName(d.car) || '').trim().toLowerCase();
                 const matchingOwnedCars = Array.isArray(statGarageState.cars)
                     ? statGarageState.cars.filter(owned => !owned.is_removed
-                        && ((modelId && String(owned.car_item_id || '') === String(modelId))
-                            || (modelName && String(owned.car_item_name || '').trim().toLowerCase() === modelName)))
+                        && (d.ownedCarId
+                            ? String(owned.id || '') === String(d.ownedCarId)
+                            : ((modelId && String(owned.car_item_id || '') === String(modelId))
+                                || (modelName && String(owned.car_item_name || '').trim().toLowerCase() === modelName))))
                     : [];
                 if (matchingOwnedCars.length) {
                     const ownedLine = popEl('div', 'rslogStatGarageIds');
@@ -5964,6 +6015,7 @@ function cleanupRaceState(preserveRaceData = false) {
     currentTrack = '';
     if (!preserveRaceData) {
         currentCar = '';
+        currentOwnedCarId = '';
         currentRaceLaps = 0;
         clearParticipantRsQueue();
 
