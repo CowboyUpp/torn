@@ -4477,8 +4477,13 @@ async function populateToolsTracks(force = false) {
             input.addEventListener('change', refreshSummary);
             label.appendChild(input);
             if (ownedCar) {
-                const carText = popEl('span', 'rslogToolsCarHover', text);
-                attachCarUpgradeHover(carText, ownedCar, upgradeCatalogForTrack, ownedCar.imgSrc || '');
+                const carText = popEl('span', 'rslogToolsCarHover');
+                const suffix = ' #' + String(ownedCar.id);
+                const labelText = text.endsWith(suffix) ? text.slice(0, -suffix.length) + ' · ' : text + ' · ';
+                carText.appendChild(document.createTextNode(labelText));
+                const itemNo = popEl('span', 'rslogMechanicItemNo', '#' + String(ownedCar.id));
+                carText.appendChild(itemNo);
+                attachCarUpgradeHover(itemNo, ownedCar, upgradeCatalogForTrack, ownedCar.imgSrc || '');
                 label.appendChild(carText);
             } else {
                 label.appendChild(document.createTextNode(text));
