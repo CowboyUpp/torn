@@ -1050,6 +1050,7 @@ GM_addStyle(`
     .rslogMechanicGarageHead strong { font-size: 11px; }
     .rslogMechanicGarageHead span { font-size: 10px; opacity: .65; }
     .rslogMechanicItemNo { color: #58c8ff !important; cursor: help; text-decoration: underline dotted; opacity: 1 !important; }
+    .rslogMechanicRecommendedScore.rslogMechanicUpgradeHoverTarget { color: #58c8ff !important; cursor: help; text-decoration: underline dotted; opacity: 1 !important; }
     .rslogMechanicInstalled { display: flex; flex-wrap: wrap; gap: 5px; }
     .rslogMechanicPartChip { padding: 3px 6px; border-radius: 4px; background: var(--pp-input-bg); font-size: 10px; }
     .rslogMechanicPartChip strong { display: block; font-size: 10px; font-weight: 600; }
@@ -5426,8 +5427,10 @@ function buildMechanicPopup(body) {
                         const fitText = fit.score === null
                             ? 'Setup fit: unknown · ' + fit.detail
                             : 'Setup fit: ' + fit.score + '% (' + fit.matched + '/' + fit.checked + ' track-critical checks)';
-                        const copyRow = popEl('span', 'rslogMechanicRecommendedScore',
+                        const copyRow = popEl('span', 'rslogMechanicRecommendedScore rslogMechanicUpgradeHoverTarget',
                             copyLabel + ' — ' + fitText);
+                        attachCarUpgradeHover(copyRow, ownedCar, garageState.catalog,
+                            loadKnownCars().find(known => String(known.carId) === String(ownedCar.id))?.imgSrc || '');
                         row.appendChild(copyRow);
                         if (fit.score === 100 && ownedCar?.id) {
                             const track = trackByName(selectedTrack);
