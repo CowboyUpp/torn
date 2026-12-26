@@ -23,7 +23,20 @@
 
 const SCRIPT_VERSION = '2.22.16-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
-const $ = (...args) => pageWindow.$(...args);
+// Resolve Torn's jQuery dynamically. Some PDA userscript WebViews expose it
+// through window rather than unsafeWindow (or expose it after document-start).
+function getPageJQuery() {
+    return (typeof pageWindow.$ === 'function' && pageWindow.$)
+        || (typeof pageWindow.jQuery === 'function' && pageWindow.jQuery)
+        || (typeof window.$ === 'function' && window.$)
+        || (typeof window.jQuery === 'function' && window.jQuery)
+        || null;
+}
+const $ = (...args) => {
+    const jq = getPageJQuery();
+    if (!jq) throw new Error('[Pitstop] Torn jQuery is not available in this WebView.');
+    return jq(...args);
+};
 
 // Detect Torn PDA / in-app WebViews where Blob-download anchors and
 // GM_setClipboard are unreliable or unavailable. Same heuristic used by
@@ -6183,14 +6196,23 @@ function init() {
     ensureBoardExpand();
 }
 
+let _bootstrapStarted = false;
 function bootstrapWhenReady() {
     applyPdaModeClass();
-    if (typeof pageWindow.$ !== 'function' || !document.body) {
-        setTimeout(bootstrapWhenReady, 50);
+    if (!document.body || !getPageJQuery()) {
+        setTimeout(bootstrapWhenReady, 100);
         return;
     }
-    tornAjax(() => { init(); });
-    init();
+    if (_bootstrapStarted) return;
+    _bootstrapStarted = true;
+    try {
+        tornAjax(() => { init(); });
+        init();
+        console.debug('[Pitstop] Startup complete; Torn jQuery detected.');
+    } catch (error) {
+        _bootstrapStarted = false;
+        console.error('[Pitstop] Startup failed.', error);
+    }
 }
 
 bootstrapWhenReady();
