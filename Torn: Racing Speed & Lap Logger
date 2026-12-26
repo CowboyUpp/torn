@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Torn: Pitstop — Live Speed, Records & Race Tools
 // @namespace    https://greasyfork.org/users/cowboyup
-// @version      2.21.6-pda
+// @version      2.21.7-pda
 // @description  Touch-friendly live speed, lap records, participant RS, car selector and race filter for Torn racing.
 // @author       cowboyup [1496324]
 // @icon         data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NDAgNTEyIj48cGF0aCBkPSJNMzIwIDY0YzE0LjQgMCAyMi4zLTcgMzAuOC0xNC40QzM2MC40IDQxLjEgMzcwLjcgMzIgMzkyIDMyYzQ5LjMgMCA4NC40IDE1Mi4yIDk3LjkgMjIxLjlDNDk0Ny44IDI3Mi4xIDM5MC45IDI4OCAzMjAgMjg4cy0xMjcuOC0xNS45LTE2OS45LTM0LjFDMTY2LjYgMTg0LjIgMTk4LjcgMzIgMjQ4IDMyYzIxLjMgMCAzMS42IDkuMSA0MS4yIDE3LjZDMjk3LjcgNTcgMzA1LjYgNjQgMzIwIDY0ek0xMTEuMSAyNzAuN2M0Ny4yIDI0LjUgMTE3LjUgNDkuMyAyMDkgNDkuM3MxNjEuOC0yNC44IDIwOC45LTQ5LjNjMjQuOC0xMi45IDQ5LjgtMjguMyA3MC4xLTQ3LjdjNy45LTcuOSAyMC4yLTkuMiAyOS42LTMuM2M5LjUgNS45IDEzLjUgMTcuOSA5LjkgMjguNS0xMy41IDM3LjctMzguNCA3Mi4zLTY2LjEgMTAwLjZDNTIzLjcgMzk4LjkgNDQzLjYgNDQ4IDMyMCA0NDhzLTIwMy42LTQ5LjEtMjUyLjUtOTkuMkMzOS44IDMyMC40IDE0LjkgMjg1LjggMS40IDI0OC4xYy0zLjYtMTAuNiAuNC0yMi42IDkuOS0yOC41YzkuNS01LjkgMjEuNy00LjUgMjkuNiAzLjNjMjAuNCAxOS40IDQ1LjMgMzQuOCA3MC4xIDQ3LjdjMjQuOCAxMi45IDQ5LjggMjguMyA3MC4xIDQ3Ljd6Ii8+PC9zdmc+
@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.21.6-pda';
+const SCRIPT_VERSION = '2.21.7-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -1055,7 +1055,6 @@ GM_addStyle(`
     .rslogMechanicGarageHead strong { font-size: 11px; }
     .rslogMechanicGarageHead span { font-size: 10px; opacity: .65; }
     .rslogMechanicItemNo { color: #58c8ff !important; cursor: help; text-decoration: underline dotted; opacity: 1 !important; }
-    .rslogMechanicRecommendedScore.rslogMechanicUpgradeHoverTarget { color: #58c8ff !important; cursor: help; text-decoration: underline dotted; opacity: 1 !important; }
     .rslogMechanicInstalled { display: flex; flex-wrap: wrap; gap: 5px; }
     .rslogMechanicPartChip { padding: 3px 6px; border-radius: 4px; background: var(--pp-input-bg); font-size: 10px; }
     .rslogMechanicPartChip strong { display: block; font-size: 10px; font-weight: 600; }
@@ -3060,6 +3059,31 @@ function mechanicUpgradePageSnapshotForCar(car) {
     const garageName = String(car?.car_item_name || '').trim().toLowerCase();
     if (!pageName || !garageName || pageName !== garageName || !Array.isArray(saved?.fittedIds)) return null;
     return saved;
+}
+
+function activeMechanicGarageCars(cars) {
+    // Keep only current, identifiable inventory entries. Torn can return removed
+    // cars in enlistedcars; showing those creates ghost item numbers and stale tooltips.
+    const byId = new Map();
+    const conflictingIds = new Set();
+    (Array.isArray(cars) ? cars : []).forEach(car => {
+        if (!car || car.is_removed || car.id == null || !/^\\d+$/.test(String(car.id))) return;
+        const id = String(car.id);
+        if (conflictingIds.has(id)) return;
+        const existing = byId.get(id);
+        if (!existing) {
+            byId.set(id, car);
+            return;
+        }
+        const sameModel = String(existing.car_item_id ?? '') === String(car.car_item_id ?? '')
+            && String(existing.car_item_name ?? '').trim().toLowerCase() === String(car.car_item_name ?? '').trim().toLowerCase();
+        if (!sameModel) {
+            // An ID mapped to two different models is unsafe to display or attach upgrades to.
+            byId.delete(id);
+            conflictingIds.add(id);
+        }
+    });
+    return Array.from(byId.values());
 }
 
 function mechanicInstalledPartIds(car) {
@@ -5186,7 +5210,7 @@ function buildMechanicPopup(body) {
                 fetchMechanicCarCatalog(force).catch(error => { carSpecsError = error?.message || 'Car specifications are unavailable.'; return []; })
             ]);
             if (sequence !== garageRequestSequence) return;
-            garageState = { loading: false, error: '', carSpecsError, cars: Array.isArray(cars) ? cars : [], catalog, carSpecs, loadedAt: Date.now() };
+            garageState = { loading: false, error: '', carSpecsError, cars: activeMechanicGarageCars(cars), catalog, carSpecs, loadedAt: Date.now() };
         } catch (error) {
             if (sequence !== garageRequestSequence) return;
             garageState = { ...garageState, loading: false, error: error?.message || 'Could not read your garage.' };
@@ -5481,13 +5505,16 @@ function buildMechanicPopup(body) {
                 if (ownedCars.length) {
                     ownedCars.forEach((ownedCar, copyIndex) => {
                         const fit = mechanicTrackSetupFit(ownedCar, garageState.catalog, surface, setup);
-                        const copyLabel = (ownedCar.car_name ? String(ownedCar.car_name) : 'Car ' + (copyIndex + 1)) + ' · #' + String(ownedCar.id);
+                        const carDisplayName = ownedCar.car_name ? String(ownedCar.car_name) : 'Car ' + (copyIndex + 1);
+                        const copyLabel = carDisplayName + ' · #' + String(ownedCar.id);
                         const fitText = fit.score === null
                             ? 'Setup fit: unknown · ' + fit.detail
                             : 'Setup fit: ' + fit.score + '% (' + fit.matched + '/' + fit.checked + ' track-critical checks)';
-                        const copyRow = popEl('span', 'rslogMechanicRecommendedScore rslogMechanicUpgradeHoverTarget',
-                            copyLabel + ' — ' + fitText);
-                        attachCarUpgradeHover(copyRow, ownedCar, garageState.catalog,
+                        const copyRow = popEl('span', 'rslogMechanicRecommendedScore',
+                            carDisplayName + ' · ');
+                        const itemNo = popEl('span', 'rslogMechanicItemNo', '#' + String(ownedCar.id));
+                        copyRow.append(itemNo, document.createTextNode(' — ' + fitText));
+                        attachCarUpgradeHover(itemNo, ownedCar, garageState.catalog,
                             loadKnownCars().find(known => String(known.carId) === String(ownedCar.id))?.imgSrc || '');
                         row.appendChild(copyRow);
                         if (fit.score === 100 && ownedCar?.id) {
