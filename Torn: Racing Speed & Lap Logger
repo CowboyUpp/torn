@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.22.8-pda';
+const SCRIPT_VERSION = '2.22.9-pda';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 const $ = (...args) => pageWindow.$(...args);
 
@@ -2364,6 +2364,29 @@ function safeRaceIdentityFields(value) {
     return { keys, candidateFields };
 }
 
+function diagnosticValueShape(value) {
+    if (value === null) return { type: 'null', value: null };
+    if (Array.isArray(value)) return { type: 'array', length: value.length, preview: value.slice(0, 12) };
+    if (typeof value === 'object') return { type: 'object', keys: Object.keys(value).slice(0, 60) };
+    if (typeof value === 'string') return { type: 'string', length: value.length, preview: value.slice(0, 240) };
+    return { type: typeof value, value };
+}
+
+function diagnosticRawScalarFields(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    const fields = {};
+    for (const [key, fieldValue] of Object.entries(value).slice(0, 100)) {
+        if (fieldValue === null || ['string', 'number', 'boolean'].includes(typeof fieldValue)) {
+            fields[key] = typeof fieldValue === 'string' ? fieldValue.slice(0, 180) : fieldValue;
+        } else if (Array.isArray(fieldValue)) {
+            fields[key] = { type: 'array', length: fieldValue.length, preview: fieldValue.slice(0, 12) };
+        } else if (typeof fieldValue === 'object') {
+            fields[key] = { type: 'object', keys: Object.keys(fieldValue).slice(0, 30) };
+        }
+    }
+    return fields;
+}
+
 function captureRaceIdentitySnapshot(data) {
     const playerName = String(data?.user?.playername || '');
     const ownCarInfo = playerName ? data?.raceData?.carInfo?.[playerName] : null;
@@ -2373,22 +2396,34 @@ function captureRaceIdentitySnapshot(data) {
     const ownRaceCarFields = safeRaceIdentityFields(ownRaceCar);
     const rootCarDataFields = safeRaceIdentityFields(data?.carData);
     const defaultCarDataFields = safeRaceIdentityFields(data?.defaultCarData);
+    const garageCars = Array.isArray(carSelState.cars) ? carSelState.cars : [];
+    const sameModelGarageCars = garageCars
+        .filter(car => String(mechanicCarItemId(car) || '') === String(ownInfoFields.candidateFields?.imteID ?? ''))
+        .map(car => ({
+            ownedCarId: car?.id == null ? '' : String(car.id),
+            rawKeys: Object.keys(car || {}).slice(0, 100),
+            rawScalarFields: diagnosticRawScalarFields(car),
+            parts: Array.isArray(car?.parts) ? car.parts.map(String) : null
+        }));
     lastRaceIdentitySnapshot = {
         capturedAt: new Date().toISOString(),
         raceId: String(data?.raceID ?? ''),
+        playerName,
         rootKeys: Object.keys(data || {}).slice(0, 100),
         raceDataKeys: raceDataFields.keys,
         raceDataCandidateFields: raceDataFields.candidateFields,
         userKeys: Object.keys(data?.user || {}).slice(0, 60),
-        userRacecar: data?.user?.racecar ?? null,
+        userRacecar: diagnosticValueShape(data?.user?.racecar),
         ownCarInfoKeys: ownInfoFields.keys,
         ownCarInfoCandidateFields: ownInfoFields.candidateFields,
+        ownRaceCarEntry: diagnosticValueShape(ownRaceCar),
         ownRaceCarKeys: ownRaceCarFields.keys,
         ownRaceCarCandidateFields: ownRaceCarFields.candidateFields,
         rootCarDataKeys: rootCarDataFields.keys,
         rootCarDataCandidateFields: rootCarDataFields.candidateFields,
         defaultCarDataKeys: defaultCarDataFields.keys,
-        defaultCarDataCandidateFields: defaultCarDataFields.candidateFields
+        defaultCarDataCandidateFields: defaultCarDataFields.candidateFields,
+        sameModelGarageCars
     };
 }
 
