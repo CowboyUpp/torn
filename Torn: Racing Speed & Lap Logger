@@ -3067,7 +3067,7 @@ function activeMechanicGarageCars(cars) {
     const byId = new Map();
     const conflictingIds = new Set();
     (Array.isArray(cars) ? cars : []).forEach(car => {
-        if (!car || car.is_removed || car.id == null || !/^\\d+$/.test(String(car.id))) return;
+        if (!car || car.is_removed || car.id == null || !/^\d+$/.test(String(car.id))) return;
         const id = String(car.id);
         if (conflictingIds.has(id)) return;
         const existing = byId.get(id);
