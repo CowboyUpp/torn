@@ -939,6 +939,18 @@ GM_addStyle(`
     .rslogGarageModel { margin: 1px 16px 0; font-size: 9px; color: #888; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .rslogGarageImg { display: block; width: 100%; height: 44px; margin: 3px 0 2px; object-fit: contain; }
     .rslogGarageNick { min-height: 15px; margin: 1px 0; font-size: 11px; font-weight: bold; color: #ddd; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .rslogGarageItemNo { display: block; margin: 2px 0; color: #58c8ff; font-size: 9px; text-align: center; cursor: help; text-decoration: underline dotted; }
+    #rslogUpgradeHover { position: fixed; z-index: 1000015; display: none; width: min(330px, calc(100vw - 24px)); padding: 9px; box-sizing: border-box; border: 1px solid #58758a; border-radius: 7px; background: linear-gradient(135deg, #101820, #1a1d22); color: #ddd; box-shadow: 0 8px 26px rgba(0,0,0,.65); font: 11px/1.4 "Courier New", Courier, monospace; pointer-events: none; }
+    #rslogUpgradeHover.rslogUpgradeHoverOpen { display: flex; gap: 9px; }
+    #rslogUpgradeHover .rslogUpgradeHoverThumb { flex: 0 0 82px; width: 82px; min-height: 62px; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 4px; background: #090d11; }
+    #rslogUpgradeHover .rslogUpgradeHoverThumb img { display: block; width: 100%; max-height: 72px; object-fit: contain; }
+    #rslogUpgradeHover .rslogUpgradeHoverFallback { color: #58c8ff; font-size: 25px; font-weight: bold; }
+    #rslogUpgradeHover .rslogUpgradeHoverInfo { min-width: 0; flex: 1; }
+    #rslogUpgradeHover .rslogUpgradeHoverTitle { margin-bottom: 4px; color: #fff; font-weight: bold; }
+    #rslogUpgradeHover .rslogUpgradeHoverLine { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; border-top: 1px solid rgba(255,255,255,.07); }
+    #rslogUpgradeHover .rslogUpgradeHoverLabel { color: #8eb6cb; }
+    #rslogUpgradeHover .rslogUpgradeHoverValue { color: #eee; text-align: right; }
+    #rslogUpgradeHover .rslogUpgradeHoverEmpty { color: #999; font-style: italic; }
     .rslogGarageStats { display: grid; grid-template-columns: auto 1fr; gap: 1px 4px; margin-top: 3px; font-size: 10px; }
     .rslogGarageLbl { color: #999; white-space: nowrap; }
     .rslogGarageVal { color: #aaa; font-weight: bold; text-align: right; }
@@ -1035,6 +1047,7 @@ GM_addStyle(`
     .rslogMechanicGarageHead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
     .rslogMechanicGarageHead strong { font-size: 11px; }
     .rslogMechanicGarageHead span { font-size: 10px; opacity: .65; }
+    .rslogMechanicItemNo { color: #58c8ff !important; cursor: help; text-decoration: underline dotted; opacity: 1 !important; }
     .rslogMechanicInstalled { display: flex; flex-wrap: wrap; gap: 5px; }
     .rslogMechanicPartChip { padding: 3px 6px; border-radius: 4px; background: var(--pp-input-bg); font-size: 10px; }
     .rslogMechanicPartChip strong { display: block; font-size: 10px; font-weight: 600; }
@@ -3335,6 +3348,101 @@ function joinUrlFor(car) {
 
 const GARAGE_CLASS_COLORS = { A: '#ffd700', B: '#c0c0c0', C: '#4ca8ff', D: '#44cc44', E: '#888888' };
 
+function getUpgradeHoverNode() {
+    let node = document.getElementById('rslogUpgradeHover');
+    if (node) return node;
+    node = document.createElement('div');
+    node.id = 'rslogUpgradeHover';
+    node.setAttribute('role', 'tooltip');
+    document.body.appendChild(node);
+    return node;
+}
+
+function carUpgradeTooltipRows(car, catalog) {
+    const installedState = mechanicInstalledPartIds(car);
+    if (installedState.source === 'unknown') return null;
+    const installed = installedState.ids.map(id => mechanicUpgradeForPart(id, catalog)).filter(Boolean);
+    const find = predicate => installed.find(predicate)?.name || '';
+    const engine = installed.filter(u => /turbo|remap|ecu/i.test(`${u.name || ''} ${u.subcategory || ''}`));
+    const transmission = installed.filter(u => /paddle\s*shift|rally.*gearbox|gearbox.*rally|gear.?ratio/i.test(u.name || ''));
+    const suspension = find(u => /adjustable coil.?over suspension|group\s*n rally|coil.?over suspension\s*\(hard\)/i.test(u.name || ''));
+    const tyres = find(u => /\b(track|rally)\s+tyres?\b/i.test(u.name || ''));
+    const engineText = engine.map(u => {
+        const name = String(u.name || '');
+        const turbo = name.match(/turbo/i);
+        const remap = name.match(/remap|ecu/i);
+        const stage = stageFromUpgradeText(name);
+        return `${turbo ? 'Turbo' : remap ? 'Remap' : name}: ${stage ? `#${stage}` : name}`;
+    });
+    const transmissionText = transmission.map(u => u.name);
+    return [
+        ['ENGINE', engineText.join(' · ') || 'Not listed'],
+        ['TRANSMISSION', transmissionText.join(' · ') || 'Not listed'],
+        ['SUSPENSION', suspension || 'Not listed'],
+        ['TYRES', tyres || 'Not listed']
+    ];
+}
+
+function attachCarUpgradeHover(target, car, catalog, imageSrc = '') {
+    if (!target || target.dataset.rslogUpgradeHover === '1') return;
+    target.dataset.rslogUpgradeHover = '1';
+    target.tabIndex = target.tabIndex >= 0 ? target.tabIndex : 0;
+    target.setAttribute('aria-label', `Car #${car?.id ?? car?.carId ?? '?'} — hover for fitted upgrades`);
+    const show = event => {
+        const node = getUpgradeHoverNode();
+        node.textContent = '';
+        const thumb = document.createElement('div');
+        thumb.className = 'rslogUpgradeHoverThumb';
+        if (imageSrc) {
+            const img = document.createElement('img');
+            img.src = imageSrc;
+            img.alt = '';
+            thumb.appendChild(img);
+        } else {
+            const fallback = popEl('span', 'rslogUpgradeHoverFallback', 'CAR');
+            thumb.appendChild(fallback);
+        }
+        const info = document.createElement('div');
+        info.className = 'rslogUpgradeHoverInfo';
+        info.appendChild(popEl('div', 'rslogUpgradeHoverTitle',
+            `${car?.car_name || car?.tornCustomName || car?.car_item_name || car?.tornModel || 'Car'} · #${car?.id ?? car?.carId ?? '?'}`));
+        const rows = carUpgradeTooltipRows(car, catalog);
+        if (!rows) {
+            info.appendChild(popEl('div', 'rslogUpgradeHoverEmpty', 'Fitted upgrade data unavailable. Refresh the Garage with API access.'));
+        } else {
+            rows.forEach(([label, value]) => {
+                const line = popEl('div', 'rslogUpgradeHoverLine');
+                line.append(popEl('span', 'rslogUpgradeHoverLabel', label), popEl('span', 'rslogUpgradeHoverValue', value));
+                info.appendChild(line);
+            });
+        }
+        node.append(thumb, info);
+        node.classList.add('rslogUpgradeHoverOpen');
+        const x = Number(event.clientX) || target.getBoundingClientRect().left;
+        const y = Number(event.clientY) || target.getBoundingClientRect().bottom;
+        const width = Math.min(330, window.innerWidth - 24);
+        const left = Math.max(12, Math.min(window.innerWidth - width - 12, x + 14));
+        const top = Math.max(8, Math.min(window.innerHeight - node.offsetHeight - 8, y + 14));
+        node.style.left = `${left}px`;
+        node.style.top = `${top}px`;
+    };
+    const move = event => {
+        const node = document.getElementById('rslogUpgradeHover');
+        if (!node?.classList.contains('rslogUpgradeHoverOpen')) return;
+        const width = node.offsetWidth || 330;
+        const left = Math.max(12, Math.min(window.innerWidth - width - 12, event.clientX + 14));
+        const top = Math.max(8, Math.min(window.innerHeight - node.offsetHeight - 8, event.clientY + 14));
+        node.style.left = `${left}px`;
+        node.style.top = `${top}px`;
+    };
+    const hide = () => document.getElementById('rslogUpgradeHover')?.classList.remove('rslogUpgradeHoverOpen');
+    target.addEventListener('pointerenter', show);
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerleave', hide);
+    target.addEventListener('focus', show);
+    target.addEventListener('blur', hide);
+}
+
 function makeGarageCard(car, track, starred, readOnly) {
     const card = document.createElement(readOnly ? 'div' : 'a');
     card.className = readOnly ? 'rslogGarageCard rslogGarageStatic' : 'rslogGarageCard btn-action-joinRace';
@@ -3378,6 +3486,9 @@ function makeGarageCard(car, track, starred, readOnly) {
     nick.className = 'rslogGarageNick';
     nick.textContent = car.tornCustomName || '—';
     card.appendChild(nick);
+    const itemNo = popEl('span', 'rslogGarageItemNo', `#${car.carId}`);
+    card.appendChild(itemNo);
+    if (car.upgradeData) attachCarUpgradeHover(itemNo, car.upgradeData, car.upgradeCatalog, car.imgSrc || '');
 
     const stats = document.createElement('div');
     stats.className = 'rslogGarageStats';
@@ -4359,6 +4470,23 @@ function buildGarageAllCars(pane) {
         cars.forEach(car => grid.appendChild(makeGarageCard(car, null, false, true)));
     }
     render();
+    // Enrich Garage cards with each individual car's fitted parts. The API car ID
+    // is the same individual item number shown on the card; never join by model ID.
+    if (getCarSelKey()) {
+        Promise.all([fetchEnlistedCars(), fetchUpgradeCatalog()])
+            .then(([apiCars, catalog]) => {
+                const byId = new Map(apiCars.filter(car => !car.is_removed).map(car => [String(car.id), car]));
+                loadKnownCars().forEach(known => {
+                    const apiCar = byId.get(String(known.carId));
+                    if (apiCar) {
+                        known.upgradeData = apiCar;
+                        known.upgradeCatalog = catalog;
+                    }
+                });
+                render();
+            })
+            .catch(error => console.warn('[Pitstop] Garage upgrade hover data unavailable:', error?.message || error));
+    }
 }
 
 function buildGaragePerTrack(pane) {
@@ -5148,7 +5276,10 @@ function buildMechanicPopup(body) {
                     const row = popEl('div', 'rslogMechanicGarageRow');
                     const head = popEl('div', 'rslogMechanicGarageHead');
                     head.appendChild(popEl('strong', '', car.car_item_name || car.car_name || 'Unknown car'));
-                    head.appendChild(popEl('span', '', car.car_name ? `“${car.car_name}”` : `#${car.id ?? '?'}`));
+                    const itemNo = popEl('span', 'rslogMechanicItemNo', `#${car.id ?? '?'}`);
+                    head.appendChild(itemNo);
+                    attachCarUpgradeHover(itemNo, car, garageState.catalog,
+                        loadKnownCars().find(known => String(known.carId) === String(car.id))?.imgSrc || '');
                     row.appendChild(head);
                     const pointsSpent = Number.isFinite(Number(car.points_spent)) ? Number(car.points_spent) : null;
                     const fittedState = mechanicInstalledPartIds(car);
