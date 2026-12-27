@@ -21,7 +21,7 @@
 
 'use strict';
 
-const SCRIPT_VERSION = '2.22.19-pda-legacy-startup';
+const SCRIPT_VERSION = '2.22.19-cct-startup-test';
 const pageWindow = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
 // Resolve Torn's jQuery dynamically. Some PDA userscript WebViews expose it
 // through window rather than unsafeWindow (or expose it after document-start).
